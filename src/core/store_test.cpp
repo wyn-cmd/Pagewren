@@ -81,16 +81,36 @@ int main() {
     CHECK(s->bookmarks(s->bookFilePath(h2)).size() == 1);
     CHECK(s->bookmarks(s->bookFilePath(h)).size() == 1);
 
-    // Remove: the copy, the cover, the row, the reading state and the bookmarks all go; the other book stays.
+    // Highlights: per book, in creation order, with a colour and an optional note.
+    CHECK(s->highlights(s->bookFilePath(h2)).empty());
+    auto h1 = s->addHighlight(s->bookFilePath(h2), "/body/a.3", "/body/a.19", "dark and stormy", "Chapter 1", 2);
+    auto h2b = s->addHighlight(s->bookFilePath(h2), "/body/b.0", "/body/b.7", "Second", "", 0);
+    auto h3 = s->addHighlight(s->bookFilePath(h), "/body/c.0", "/body/c.4", "Other book", "Ch", 1);
+    CHECK(h1 && h2b && h3 && *h1 != *h2b);
+    auto hl = s->highlights(s->bookFilePath(h2));
+    CHECK(hl.size() == 2 && hl[0].id == *h1 && hl[0].start == "/body/a.3" && hl[0].end == "/body/a.19" &&
+          hl[0].text == "dark and stormy" && hl[0].color == 2 && hl[0].note.empty() && hl[1].chapter.empty());
+    CHECK(s->setHighlightNote(*h1, "A good opening, with \"quotes\" and 'apostrophes'; DROP TABLE highlights;"));
+    CHECK(s->setHighlightColor(*h1, 3));
+    CHECK(!s->setHighlightNote(9999, "no such highlight") && !s->setHighlightColor(9999, 1));
+    hl = s->highlights(s->bookFilePath(h2));
+    CHECK(hl[0].color == 3 && hl[0].note.find("DROP TABLE") != std::string::npos);
+    CHECK(s->setHighlightNote(*h1, ""));  // clearing a note
+    CHECK(s->highlights(s->bookFilePath(h2))[0].note.empty());
+    CHECK(s->removeHighlight(*h2b));
+    CHECK(s->highlights(s->bookFilePath(h2)).size() == 1 && s->highlights(s->bookFilePath(h)).size() == 1);
+
+    // Remove: the copy, the cover, the row, the reading state, the bookmarks and the highlights all go; the other book stays.
     CHECK(s->removeLibraryEntry(list[0].id));
     CHECK(!fs::exists(s->bookFilePath(h2)));
     CHECK(!s->bookState(s->bookFilePath(h2)));
-    CHECK(s->bookmarks(s->bookFilePath(h2)).empty());
+    CHECK(s->bookmarks(s->bookFilePath(h2)).empty() && s->highlights(s->bookFilePath(h2)).empty());
     CHECK(s->bookmarks(s->bookFilePath(h)).size() == 1);  // the other book keeps its bookmarks
+    CHECK(s->highlights(s->bookFilePath(h)).size() == 1);
     CHECK(s->libraryEntries().size() == 1 && fs::exists(s->bookFilePath(h)));
     CHECK(s->removeLibraryEntry(*id));
     CHECK(!fs::exists(s->bookFilePath(h)) && !fs::exists(s->coverFilePath(h)));
-    CHECK(s->bookmarks(s->bookFilePath(h)).empty());
+    CHECK(s->bookmarks(s->bookFilePath(h)).empty() && s->highlights(s->bookFilePath(h)).empty());
     CHECK(s->libraryEntries().empty());
     CHECK(!s->removeLibraryEntry(*id));  // already gone
   }
@@ -113,6 +133,7 @@ int main() {
     CHECK(s->bookState("/old.epub") && s->libraryEntries().empty());
     CHECK(s->addLibraryEntry("0123456789abcdef", "T", "A"));
     CHECK(s->addBookmark("/old.epub", "/p", "", "x"));  // the v3 table exists after upgrading
+    CHECK(s->addHighlight("/old.epub", "/p.0", "/p.3", "xyz", "", 0));  // and the v4 one
   }
   fs::remove_all(dir);
   std::puts("store ok");

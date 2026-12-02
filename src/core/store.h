@@ -36,6 +36,18 @@ struct Bookmark {
   int64_t created = 0;  // unix time
 };
 
+// A highlighted passage with an optional note. Start and end are engine position strings (crengine
+// XPointers), so a highlight survives re-layout and its page is looked up in the current layout.
+struct Highlight {
+  int64_t id = 0;
+  std::string start, end;
+  std::string text;     // the highlighted text at the time (lists and exports show this, not the book)
+  std::string note;     // empty: no note
+  std::string chapter;  // chapter title at the time (may be empty)
+  int color = 0;        // 0..3, an index into the UI's colour table
+  int64_t created = 0;  // unix time
+};
+
 // Non-cryptographic 64-bit content hash (FNV-1a) as 16 hex digits; empty string if unreadable.
 // Used to detect the same file being added twice and to name files; not for security.
 std::string hashFile(const std::string& path);
@@ -62,6 +74,14 @@ class Store {
   std::optional<int64_t> addBookmark(const std::string& bookPath, const std::string& position,
                                      const std::string& chapter, const std::string& snippet);
   bool removeBookmark(int64_t id);
+
+  // ---- highlights and notes (keyed by the book copy's path) ----
+  std::vector<Highlight> highlights(const std::string& bookPath);  // in creation order
+  std::optional<int64_t> addHighlight(const std::string& bookPath, const std::string& start, const std::string& end,
+                                      const std::string& text, const std::string& chapter, int color);
+  bool setHighlightColor(int64_t id, int color);
+  bool setHighlightNote(int64_t id, const std::string& note);
+  bool removeHighlight(int64_t id);
 
   // ---- library ----
   // Copies of books and cover thumbnails live next to the database, under a canonical path.

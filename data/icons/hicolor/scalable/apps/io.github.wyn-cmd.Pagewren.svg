@@ -7,9 +7,11 @@
     </linearGradient>
   </defs>
   <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#bg)"/>
+  <g transform="translate(0 5)">
   <path d="M64 35c-9-5-19-7-29-7v56c10 0 20 2 29 7 9-5 19-7 29-7V28c-10 0-20 2-29 7z"
         fill="#fffdf8" stroke="#6b5b3e" stroke-width="3" stroke-linejoin="round"/>
   <path d="M64 35v56" stroke="#6b5b3e" stroke-width="3"/>
   <path d="M44 45c6 .5 10 1.5 14 3M44 55c6 .5 10 1.5 14 3M44 65c6 .5 10 1.5 14 3M84 45c-6 .5-10 1.5-14 3M84 55c-6 .5-10 1.5-14 3M84 65c-6 .5-10 1.5-14 3"
         fill="none" stroke="#a89673" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
 </svg>
