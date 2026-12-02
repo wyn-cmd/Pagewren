@@ -52,12 +52,13 @@ jobs:
           rpmbuild -bb packaging/fedora/pagewren.spec --define "_topdir $HOME/rpmbuild"
           mkdir -p dist
           cp "$HOME"/rpmbuild/RPMS/*/pagewren-[0-9]*.rpm dist/
+          cp pagewren-*.tar.gz dist/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: pagewren-rpm
-          path: dist/*.rpm
+          path: dist/*
 
       - name: Attach packages to the GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
