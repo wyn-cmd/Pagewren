@@ -1,15 +1,19 @@
 Name:           pagewren
-Version:        0.5.0
+Version:        0.6.0
 Release:        1%{?dist}
 Summary:        Lightweight EPUB reader for Linux
 
 License:        GPL-3.0-or-later
 URL:            https://github.com/wyn-cmd/Pagewren
 Source0:        %{url}/releases/download/v%{version}/%{name}-%{version}.tar.gz
+# The WordNet database, converted at build time into the StarDict dictionary of pagewren-wordnet.
+# Not part of Source0: fetch it with `spectool -g` or curl (the sha256 is checked in %prep).
+Source1:        https://wordnetcode.princeton.edu/3.0/WordNet-3.0.tar.gz
 
 BuildRequires:  gcc-c++
 BuildRequires:  cmake >= 3.20
 BuildRequires:  ninja-build
+BuildRequires:  python3
 BuildRequires:  pkgconfig(gtk4)
 BuildRequires:  pkgconfig(libadwaita-1)
 BuildRequires:  pkgconfig(sqlite3)
@@ -36,11 +40,26 @@ paginated reading pane with adjustable text, light/dark/sepia themes, animated
 page turns, bookmarks and a table of contents. The crengine rendering engine is
 vendored and linked statically, so the package has no crengine dependency.
 
+%package wordnet
+Summary:        WordNet dictionary for Pagewren's Define action
+License:        WordNet
+BuildArch:      noarch
+Requires:       %{name} = %{version}-%{release}
+
+%description wordnet
+WordNet 3.0, the English lexical database from Princeton University, converted to
+a StarDict dictionary that Pagewren reads when you select a word and choose
+Define. About 147,000 entries, including irregular forms such as "mice" and "went".
+Other StarDict dictionaries can be added in ~/.local/share/pagewren/dictionaries.
+
 %prep
 %autosetup
+echo "640db279c949a88f61f851dd54ebbb22d003f8b90b85267042ef85a3781d3a52  %{SOURCE1}" | sha256sum -c -
+mkdir wordnet-src
+tar -xzf %{SOURCE1} -C wordnet-src
 
 %build
-%cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+%cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAGEWREN_WORDNET_DIR=%{_builddir}/%{name}-%{version}/wordnet-src/WordNet-3.0/dict
 %cmake_build
 
 %install
@@ -66,9 +85,19 @@ fi
 %{_datadir}/applications/io.github.wyn-cmd.Pagewren.desktop
 %{_metainfodir}/io.github.wyn-cmd.Pagewren.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/io.github.wyn-cmd.Pagewren.svg
+%{_datadir}/icons/hicolor/128x128/apps/io.github.wyn-cmd.Pagewren.png
+%{_datadir}/icons/hicolor/256x256/apps/io.github.wyn-cmd.Pagewren.png
 %{_datadir}/pagewren/epub.css
 
+%files wordnet
+%license data/wordnet/LICENSE
+%dir %{_datadir}/pagewren/dictionaries
+%{_datadir}/pagewren/dictionaries/wordnet/
+
 %changelog
+* Wed Dec 02 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.6.0-1
+- Release 0.6.0: two-page spread, highlights and notes, StarDict lookup and WordNet
+
 * Wed Dec 02 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.5.0-1
 - Release 0.5.0: library, reader, themes, page-turn animation, bookmarks
   and packaging

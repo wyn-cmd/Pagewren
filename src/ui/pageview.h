@@ -32,8 +32,16 @@ gboolean er_page_view_in_transition(ErPageView* v);  // begun and not yet finish
 // The resize callback reports the column size, so widening or narrowing the widget around a column
 // that keeps its size reports nothing. Changing the cap may report a new size.
 void er_page_view_set_max_column(ErPageView* v, int width);
+// Left edge of the column in widget coordinates (logical px): subtract it from a pointer x to get a
+// position in the page image.
+int er_page_view_column_x(ErPageView* v);
 // Colour of the space beside the column.
 void er_page_view_set_background(ErPageView* v, unsigned rgb);
+
+// Called with the full widget width (logical px) whenever the widget is resized, before the column
+// size is reported. The reader uses it to choose between one page and a two-page spread.
+typedef void (*ErPageViewWidth)(int width, gpointer data);
+void er_page_view_set_width_callback(ErPageView* v, ErPageViewWidth cb, gpointer data);
 
 // Called with the column size (logical px) whenever it changes.
 typedef void (*ErPageViewResize)(int width, int height, gpointer data);

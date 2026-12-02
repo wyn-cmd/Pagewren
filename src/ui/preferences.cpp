@@ -69,6 +69,14 @@ void preferences_show(GtkWidget* parent, er::Store* store) {
         prefs_changed(g_store);
       }));
 
+  static const char* const layouts[] = {"Automatic", "One page", "Two pages", nullptr};
+  adw_preferences_group_add(ADW_PREFERENCES_GROUP(appearance),
+      comboRow("Pages", "Two facing pages like an open book. Automatic uses two in a wide window; \"Two pages\" does so in any window wide enough to fit them.",
+               layouts, p.pageLayout, [](int v) {
+        prefs().pageLayout = v;
+        prefs_changed(g_store);
+      }));
+
   GtkWidget* text = adw_preferences_group_new();
   adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(text), "Text");
   adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(text),

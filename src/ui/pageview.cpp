@@ -16,6 +16,8 @@ struct _ErPageView {
   int slowFrames;
   ErPageViewResize resizeCb;
   gpointer resizeData;
+  ErPageViewWidth widthCb;
+  gpointer widthData;
   int maxColumn;           // 0: the column fills the widget
   int reportedW, reportedH;
   GdkRGBA bg;
@@ -158,6 +160,7 @@ void snapshot(GtkWidget* w, GtkSnapshot* s) {
 
 void sizeChanged(GtkWidget* w, int width, int height, int) {
   ErPageView* v = ER_PAGE_VIEW(w);
+  if (v->widthCb) v->widthCb(width, v->widthData);
   reportSize(v, width, height);
 }
 
@@ -232,12 +235,22 @@ void er_page_view_set_resize_callback(ErPageView* v, ErPageViewResize cb, gpoint
   v->resizeData = data;
 }
 
+void er_page_view_set_width_callback(ErPageView* v, ErPageViewWidth cb, gpointer data) {
+  v->widthCb = cb;
+  v->widthData = data;
+}
+
 void er_page_view_set_max_column(ErPageView* v, int width) {
   if (v->maxColumn == width) return;
   v->maxColumn = width;
   int w = gtk_widget_get_width(GTK_WIDGET(v)), h = gtk_widget_get_height(GTK_WIDGET(v));
   if (w > 0 && h > 0) reportSize(v, w, h);
   gtk_widget_queue_draw(GTK_WIDGET(v));
+}
+
+int er_page_view_column_x(ErPageView* v) {
+  int fullW = gtk_widget_get_width(GTK_WIDGET(v));
+  return int((fullW - columnWidth(v, fullW)) / 2);
 }
 
 void er_page_view_set_background(ErPageView* v, unsigned rgb) {
