@@ -2,6 +2,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+
+#include <sqlite3.h>
 
 #include "store.h"
 
@@ -28,6 +31,71 @@ int main() {
     CHECK(b && b->position == "/body/DocFragment[4]" && b->progress == 0.5);
     CHECK(!s->bookState("/b.epub"));
     CHECK(s->intSetting("font_px") == 28);
+  }
+
+  // Library: add, list with progress, duplicate rejection, remove deletes the copy.
+  {
+    auto s = er::Store::open(db.string());
+    CHECK(s);
+    CHECK(s->libraryEntries().empty());
+    auto write = [](const std::string& p, const char* text) { std::ofstream(p, std::ios::binary) << text; };
+    fs::path src = dir / "src.epub";
+    write(src.string(), "pretend epub bytes");
+    std::string h = er::hashFile(src.string());
+    CHECK(h.size() == 16);
+    CHECK(er::hashFile(src.string()) == h);              // stable
+    write(src.string(), "pretend epub bytez");
+    CHECK(er::hashFile(src.string()) != h);              // content-sensitive
+    CHECK(er::hashFile((dir / "missing").string()).empty());
+
+    write(s->bookFilePath(h), "copy");
+    write(s->coverFilePath(h), "png");
+    auto id = s->addLibraryEntry(h, "Title", "Author");
+    CHECK(id);
+    CHECK(!s->addLibraryEntry(h, "Title again", "Author"));  // same content: rejected
+    auto list = s->libraryEntries();
+    CHECK(list.size() == 1 && list[0].id == *id && list[0].title == "Title" && list[0].author == "Author");
+    CHECK(!list[0].started);
+    CHECK(list[0].path == s->bookFilePath(h) && list[0].coverPath == s->coverFilePath(h));
+    CHECK(s->libraryEntryByHash(h) && !s->libraryEntryByHash("nope"));
+
+    // A second book, read after the first was added: it sorts first, and shows progress.
+    std::string h2 = "00000000000000aa";
+    write(s->bookFilePath(h2), "copy2");
+    CHECK(s->addLibraryEntry(h2, "Other", ""));
+    CHECK(s->saveBookState(s->bookFilePath(h2), {"/body/x", 0.4}));
+    list = s->libraryEntries();
+    CHECK(list.size() == 2 && list[0].hash == h2 && list[0].started && list[0].progress == 0.4);
+    CHECK(!list[1].started);
+
+    // Remove: the copy, the cover, the row and the reading state all go; the other book stays.
+    CHECK(s->removeLibraryEntry(list[0].id));
+    CHECK(!fs::exists(s->bookFilePath(h2)));
+    CHECK(!s->bookState(s->bookFilePath(h2)));
+    CHECK(s->libraryEntries().size() == 1 && fs::exists(s->bookFilePath(h)));
+    CHECK(s->removeLibraryEntry(*id));
+    CHECK(!fs::exists(s->bookFilePath(h)) && !fs::exists(s->coverFilePath(h)));
+    CHECK(s->libraryEntries().empty());
+    CHECK(!s->removeLibraryEntry(*id));  // already gone
+  }
+
+  // Upgrade from a version-1 database keeps reading state and adds the library table.
+  {
+    fs::path old = dir / "v1" / "old.db";
+    fs::create_directories(old.parent_path());
+    sqlite3* raw = nullptr;
+    CHECK(sqlite3_open(old.string().c_str(), &raw) == SQLITE_OK);
+    CHECK(sqlite3_exec(raw,
+                       "CREATE TABLE books(path TEXT PRIMARY KEY, position TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0, last_opened INTEGER NOT NULL);"
+                       "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+                       "INSERT INTO books VALUES('/old.epub','/p',0.3,1);"
+                       "PRAGMA user_version=1;",
+                       nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(raw);
+    auto s = er::Store::open(old.string());
+    CHECK(s);
+    CHECK(s->bookState("/old.epub") && s->libraryEntries().empty());
+    CHECK(s->addLibraryEntry("0123456789abcdef", "T", "A"));
   }
   fs::remove_all(dir);
   std::puts("store ok");

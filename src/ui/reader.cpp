@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -29,6 +30,9 @@ int nearestFontIndex(int px) {
     if (std::abs(kFontLadder[i] - px) < std::abs(kFontLadder[best] - px)) best = i;
   return best;
 }
+
+// Open reader windows by canonical book path.
+std::map<std::string, GtkWidget*> g_windows;
 
 struct Want {
   int w = 0, h = 0, font = 0, margin = 0;
@@ -366,6 +370,8 @@ void swipeCb(GtkGestureSwipe*, double vx, double vy, gpointer data) {
 void windowDestroyed(GtkWidget*, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
   r->closed = true;
+  auto it = g_windows.find(r->key);
+  if (it != g_windows.end() && it->second == r->window) g_windows.erase(it);
   if (r->resizeTimer) { g_source_remove(r->resizeTimer); r->resizeTimer = 0; }
   if (r->spinnerTimer) { g_source_remove(r->spinnerTimer); r->spinnerTimer = 0; }
 }
@@ -387,13 +393,25 @@ GtkWidget* centeredStatus(const char* icon, const char* title, const char* desc,
 
 }  // namespace
 
-void reader_window_open(GtkApplication* gapp, const std::string& path, er::Store* store) {
+void reader_window_close(const std::string& path) {
+  std::error_code ec;
+  auto canon = std::filesystem::canonical(path, ec);
+  auto it = g_windows.find(ec ? path : canon.string());
+  if (it != g_windows.end()) gtk_window_destroy(GTK_WINDOW(it->second));
+}
+
+GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er::Store* store) {
+  std::error_code ec;
+  auto canon = std::filesystem::canonical(path, ec);
+  std::string key = ec ? path : canon.string();
+  if (auto it = g_windows.find(key); it != g_windows.end()) {
+    gtk_window_present(GTK_WINDOW(it->second));
+    return it->second;
+  }
   auto r = std::make_shared<Reader>();
   r->store = store;
   r->path = path;
-  std::error_code ec;
-  auto canon = std::filesystem::canonical(path, ec);
-  r->key = ec ? path : canon.string();
+  r->key = key;
   r->fontIdx = nearestFontIndex(kDefaultFont);
   if (store) {
     if (auto f = store->intSetting("font_px")) r->fontIdx = nearestFontIndex(*f);
@@ -483,6 +501,8 @@ void reader_window_open(GtkApplication* gapp, const std::string& path, er::Store
                          [](gpointer p) { delete static_cast<std::shared_ptr<Reader>*>(p); });
   g_signal_connect(r->window, "destroy", G_CALLBACK(windowDestroyed), r.get());
 
+  g_windows[r->key] = r->window;
   gtk_window_present(GTK_WINDOW(r->window));
   gtk_widget_grab_focus(r->area);
+  return r->window;
 }
