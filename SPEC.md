@@ -1,0 +1,134 @@
+# Pagewren: Specification (draft 0.1)
+
+Pagewren is the working name of the EPUB reader described here. Binary: `pagewren`.
+
+Status: draft. Assumptions are marked "Assumption" and should be confirmed before implementation.
+
+## 1. Goal
+
+Pagewren is a lightweight, battery-efficient EPUB reader for Linux, with a smooth, modern interface similar in feel to macOS Books: library view, clean reading pane, page-turn animation, and quick text controls.
+
+## 2. Priorities (in order)
+
+1. Battery life and efficiency: near-zero CPU and GPU use when idle, no polling, no background work while reading.
+2. Smooth, modern UI: animations at display refresh rate, but only while a transition is running.
+3. Small footprint: low memory, small install size, minimal runtime dependencies.
+4. Feature depth: reflowable EPUB reading, bookmarks, and themes. Sync, store and cloud features are out of scope.
+
+## 3. Scope
+
+### In scope (v1)
+
+- Reflowable EPUB 2 and EPUB 3 (text, images, basic CSS).
+- Library view: book covers, titles, authors, reading progress.
+- Add books by file picker or drag and drop; the library is a local folder or index.
+- Reading view: paginated layout, font family and size, line spacing, margins, justification.
+- Themes: light, dark, sepia. Follow the GNOME system light or dark setting.
+- Page turn: keyboard, mouse click or scroll, touchpad swipe. Page-turn animation (short slide or fold).
+- Table of contents navigation.
+- Save and restore reading position per book.
+- Bookmarks (add, list, jump).
+
+### Out of scope (v1)
+
+- Sync across devices, cloud accounts, online stores.
+- Fixed-layout EPUB (comics, complex picture books).
+- DRM-protected books.
+- Highlights, notes and dictionary lookup (candidates for v2).
+- Windows and macOS builds.
+- PDF, MOBI, CBZ.
+
+## 4. Platform and dependencies
+
+- Target: Linux desktops running GNOME or any GTK4-based desktop.
+- Language: C++ (C++17 or later, Assumption).
+- UI toolkit: GTK4. Use libadwaita for GNOME-style widgets and light and dark styling, if available on the target system.
+- Rendering engine: crengine (the C++ engine used by Cool Reader and KOReader) for EPUB parsing and layout. Use it as a library, not as a separate process.
+- Build system: CMake (Assumption).
+- Single instance: the app is a unique GApplication. Opening a second book from the command line or file manager opens a new window in the running process, which shares GTK state and heap instead of starting another process.
+- Packaging: RPM (Fedora and openSUSE) and DEB (Debian and Ubuntu), with runtime dependencies declared in each package: gtk4, libadwaita (optional), and crengine if it is packaged separately, otherwise vendored.
+- Flatpak is a secondary option for distribution to other distributions (Assumption, to decide later).
+
+### Dependency notes
+
+- gtk4 and libadwaita are available as system packages on Fedora and Debian-based systems.
+- crengine may not be packaged in Fedora or Debian repositories. Confirm this before deciding whether to vendor it as a git submodule or package it separately.
+- crengine's licence must be checked before shipping. It is believed to be GPL-family, which affects whether the reader can be closed-source. This is unverified and must be confirmed.
+
+## 5. Architecture (initial sketch)
+
+Three layers:
+
+1. Core (C++, no GTK): library index, reading state, bookmarks, settings. Persists to a small local file, such as SQLite or a JSON file in XDG config and data directories.
+2. Engine adapter: wraps crengine. Opens an EPUB, produces page layout, renders a page to a surface, and returns a table of contents. This is the only layer that touches crengine.
+3. UI (GTK4): library view, reading view, settings and page-turn animation. Calls the core and the engine adapter. Does not call crengine directly.
+
+## 6. Battery and performance requirements
+
+- Idle with the reader open and no input: no timers, no redraws, no wakeups. Verify with `powertop` and `perf`.
+- Page turn: animation runs only during the transition, around 250 to 300 ms, and then stops. Use GTK's frame clock, not a manual timer.
+- Animation technique: render the current and next pages to textures once, then animate a GPU transform on those textures. Do not re-layout text per frame.
+- Layout: lay out one chapter at a time, lazily, and cache the page map. Do not re-lay out the whole book on resize; re-lay out only the visible chapter, then the others as needed.
+- Parsing and layout run on the main thread only for the visible page. Heavy work (opening a large book, building the library index) runs on a worker thread and yields to the UI.
+- Redraws are triggered only by input, a state change or an animation frame.
+- Targets (to be measured, not assumed):
+  - Idle CPU: under 0.1 percent over one minute.
+  - Page turn: under 5 percent CPU for the transition.
+  - Memory with one book open (Assumption, set 2026-12-02 from measurements): under 128 MB resident (RSS) when the reader is the only GTK4 process; under 64 MB proportional (PSS) when GTK4 libraries are already shared with other running GTK4 apps. Cairo software renderer is not used; the default GPU renderer is.
+  - Cold start to library: under 1 second on this machine (Assumption).
+
+## 7. UI and interaction
+
+- Look and feel: close to macOS Books. A clean library grid of covers, a minimal reading view with generous margins, and a unobtrusive toolbar that hides while reading.
+- Reading view: full-height page, no visible chrome by default. Click or tap the centre to show controls, and hide them after a few seconds of inactivity.
+- Animations: short and smooth. Respect the GNOME setting to reduce motion, if available.
+- Keyboard: arrows and space to turn pages, Ctrl+plus and Ctrl+minus to change size, Ctrl+B to bookmark, Ctrl+F to find (v2 if find is hard).
+- Accessibility: keyboard navigation for all controls, sufficient contrast in all themes, and text scaling.
+
+## 8. Milestones
+
+1. Prototype: open an EPUB with crengine and show one page in a GTK4 window. Measure idle CPU with this prototype before adding features.
+2. Reader core: pagination, page turns, position saving, table of contents.
+3. Library: cover grid, add books, reading progress.
+4. Animation and polish: page-turn animation, themes, dark mode, controls auto-hide.
+5. Packaging: RPM and DEB builds with declared dependencies, tested on Fedora 45 and one Debian-based system.
+6. Measurement: run the battery and performance checks in section 6 and record the results in this file.
+
+## 9. Open questions
+
+1. Is crengine's licence compatible with the distribution plan? Checked 2026-12-02 against third_party/crengine at a459d92: crengine's own code is GPL-2.0-or-later (README.TXT says "GPL version 2"; source headers say "GNU General Public License", some add "version 2 or any later"). Linking it makes the combined reader GPL; it cannot be closed-source. Vendored thirdparty/ code has its own licences (UnRAR is freeware with a no-recreate-RAR clause; chmlib is LGPL-2.1; antiword is GPL; libpng, zlib, freetype, libjpeg and sqlite are permissive or public domain) and CMake currently disables antiword and chmlib. Not legal advice; confirm the per-file headers before shipping. Resolved for open-source distribution under GPL (the GPLv2-only vs "or later" question matters if combined with GPLv3 code: gtk4 is LGPL, libadwaita LGPL, so compatible).
+2. Will crengine be vendored or packaged separately for RPM and DEB?
+3. Resolved 2026-12-02: open source, for anyone to use, under GPL (see question 1). Which GPL version to state in the LICENSE file (v2-or-later or v3) is still to decide.
+4. Should the reading view support fixed-layout EPUB in a later version?
+5. Target minimum GNOME or GTK4 version? (Affects which libadwaita APIs can be used.)
+6. Resolved: gcc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3); cmake version 4.3.0; 1.13.2. Builds as C++17 with CMake 3.20 or later.
+
+## 10. Risks
+
+- crengine may have a restrictive licence or limited maintenance. Mitigation: confirm licence and activity; keep the adapter layer thin so the engine can be swapped.
+- Complex EPUB CSS may render poorly. Mitigation: test with a set of real books and document unsupported features.
+- Animation smoothness on older GPUs. Mitigation: fall back to a simple fade if frames drop.
+- Learning curve: C++ and GTK4 are new to the developer. Mitigation: start with the milestone 1 prototype before designing the full app.
+
+## 11. Decisions log
+
+- 0.1: Linux-only, GTK4 and C++ chosen. Windows and macOS out of scope for v1.
+- 0.1: crengine chosen as the rendering engine over WebKitGTK, for lower resource use.
+- 0.1: Battery efficiency ranked above feature depth and visual effects.
+- 0.2: Open source under GPL, because crengine is GPL. Closed-source distribution is not an option.
+- 0.2: Keep libadwaita (about 1 MB PSS over plain GTK4). Do not use the Cairo software renderer; keep the default GPU renderer for the page-turn animation.
+- 0.2: Memory targets set to 128 MB RSS alone and 64 MB PSS alongside other GTK4 apps.
+- 0.2: Application named Pagewren (binary `pagewren`). Internal namespace `er` and the `er_*` library names are unchanged.
+- 0.2: Unique single-process application so several books share one GTK heap.
+
+## 12. Milestone 1 results (2026-12-02)
+
+Measured with the prototype on real EPUBs, 60 s idle after 15 s warm-up, Wayland session, GTK 4.24.2, libadwaita 1.10.0.
+
+- Idle CPU: 0 ticks (10 ms each) over 60 s on a 526-page and a 7,079-page book. Under the 0.1 percent target.
+- Wakeups: 1 context switch in 60 s. No timers or polling.
+- Memory, 526-page book: RSS 116 MB, PSS 55 MB. Bare window with no book: RSS 90 MB. A 7,079-page book: RSS 154 MB.
+- Open and first layout: 526-page book about 0.1 s; 7,079-page book 0.9 to 1.4 s to open plus 1.5 to 2.3 s for whole-book layout. Whole-book layout on the main thread is the main cost to remove in milestone 2.
+- Page render: about 3 to 10 ms.
+- crengine warns that its storage limits are exceeded on the 7,079-page book (cre_storage_size_factor).
+- Not yet measured: cold start to library (no library yet), page-turn CPU (no animation yet).
