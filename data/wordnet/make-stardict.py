@@ -80,11 +80,11 @@ def dictzip(data, path):
     for i in range(0, len(data), CHUNK):
         c = comp.compress(data[i : i + CHUNK]) + comp.flush(zlib.Z_FULL_FLUSH)
         chunks.append(c)
-    chunks_n = len(chunks)
     tail = comp.flush(zlib.Z_FINISH)  # final empty block
-    chunks[-1] += tail if chunks_n else b""
-    if not chunks:
-        chunks = [comp.flush(zlib.Z_FINISH)]
+    if chunks:
+        chunks[-1] += tail
+    else:
+        chunks = [tail]
     ra = struct.pack("<HHH", 1, CHUNK, len(chunks)) + b"".join(struct.pack("<H", len(c)) for c in chunks)
     extra = b"RA" + struct.pack("<H", len(ra)) + ra
     name = os.path.basename(path)[:-3].encode() + b"\0"

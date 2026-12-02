@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
     for (auto& r : rects) CHECK(r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0 && r.x + r.w <= pg.width + 1 && r.y + r.h <= pg.height + 1);
     CHECK(e.pageOfRange(span.start, span.end) == e.currentPage());
     CHECK(e.rangeRects("/not/valid[1]", "/not/valid[2]").empty());
-    CHECK(!e.wordAt(-50, -50, sel) || true);  // off the page: must not crash
+    e.wordAt(-50, -50, sel);  // off the page: must not crash
     // After a re-layout (bigger text) the saved range still has rectangles once we go to it.
     er::EngineSettings bigger = big;
     bigger.fontSizePx = big.fontSizePx + 6;
