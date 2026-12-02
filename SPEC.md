@@ -127,6 +127,9 @@ Three layers:
 - 0.4: Whole-book layout runs on a worker thread with an "Opening…" state (see section 6). Showing the saved page first while laying out in the background was rejected as too complex for the gain.
 - 0.4: The table of contents is a sidebar in overlay mode (it never resizes the page, because a resize forces a re-layout). Ctrl+T or the header button toggles it.
 - 0.4: Text size (Ctrl+plus, Ctrl+minus, Ctrl+0) is part of milestone 2, stored globally. Other text settings and themes stay in milestone 4.
+- 0.5: Adding a book copies the EPUB into the library (`$XDG_DATA_HOME/pagewren/books/<hash>.epub`); the original is never touched or watched. Removing a book from the library (with confirmation) deletes the copy, its cover thumbnail, its reading position and its library row. The same file added twice is detected by content hash and not duplicated.
+- 0.5: Library metadata and a cover thumbnail (PNG, at most 300 x 450, in `covers/<hash>.png`) are read once at import and stored; the grid never opens a book to draw itself. The grid recycles its widgets, so only visible covers are decoded.
+- 0.5: Opening a book from the command line or file manager reads it in place and does not add it to the library (assumption, confirm). Schema version is now 2 (adds the `library` table).
 - 0.4: Page-turn input in milestone 2: keys, click on the left or right third, mouse wheel (one turn per notch), touchpad left/right or up/down flick (one turn per flick), touch-screen swipe. Animated, finger-following touchpad swipe is milestone 4.
 
 ## 12. Milestone 1 results (2026-12-02)
@@ -151,3 +154,17 @@ Known limits:
 - Input handlers (click zones, wheel, flick, swipe, sidebar, text size keys) have not been exercised by a person yet. The flick threshold (40 scroll units) is a guess and needs tuning on a real touchpad.
 - The contents list is a plain list box built on first open. It is fine for hundreds of entries; a book with several thousand may open the sidebar slowly.
 - Not yet re-measured: idle CPU, memory and page-turn CPU with the milestone 2 code (milestone 6).
+
+## 14. Milestone 3 notes (2026-12-02)
+
+Built: library window (src/ui/library.*) with a cover grid, reading progress ("New", "N% read", "Finished"), add by file picker (Ctrl+O, several files at once) or drag and drop, remove with confirmation (the "..." button on a card, right-click, long-press, or the Delete key), and an empty state. Import (hash, copy, read metadata and cover) runs on a worker thread, one book at a time, with a spinner that exists only while importing. Core: schema v2 and library queries in src/core/store.*; `Engine::readInfo` in the engine adapter. Opening a book that is already open presents its window instead of opening a second one. Closing the library window while books are open keeps the app running; running `pagewren` again shows it.
+
+Checks: `ctest` (store test covers add, duplicate rejection, progress join, remove deleting copy and cover, and the v1 to v2 upgrade); `er-check` now also reads metadata and a cover; all 44 real EPUBs in a test folder pass, and at least 16 of them have no cover (they get the title-tile fallback). Import, grid, progress display, removal and opening a book were exercised in the real app on X11 (through Xwayland) with a throwaway data directory.
+
+Known limits:
+
+- The file picker, the drop target, the remove dialog buttons, right-click and long-press have not been exercised by a person. Only the code paths behind them were driven.
+- Metadata is read once at import. A book with no title falls back to the file name; one with no cover shows its title on a plain tile.
+- The same content with a different file name counts as a duplicate; a re-saved or re-exported EPUB does not.
+- Importing parses the whole book (up to about 1.4 s for a very large one) and holds the engine lock, so it delays page turns in an open reader for that time.
+- Not yet measured: cold start to library, idle CPU and memory with the library open (milestone 6). Only visible covers are held in memory, at about 0.5 MB each.

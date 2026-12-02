@@ -50,6 +50,15 @@ int main(int argc, char** argv) {
   CHECK(e.currentPage() == 0);
   e.goToPage(1 << 30);
   CHECK(e.currentPage() == pages2 - 1);
+  // Metadata and cover thumbnail without layout.
+  er::BookInfo info;
+  CHECK(er::Engine::readInfo(argv[1], 300, 450, info));
+  std::printf("info: \"%s\" by \"%s\", cover %s", info.title.c_str(), info.author.c_str(), info.hasCover ? "" : "none\n");
+  if (info.hasCover) {
+    CHECK(info.cover.width > 0 && info.cover.width <= 300 && info.cover.height > 0 && info.cover.height <= 450);
+    CHECK(info.cover.pixels.size() == size_t(info.cover.stride) * info.cover.height);
+    std::printf("%dx%d\n", info.cover.width, info.cover.height);
+  }
   std::puts("engine ok");
   return 0;
 }
