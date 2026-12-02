@@ -24,7 +24,7 @@ Pagewren is a lightweight, battery-efficient EPUB reader for Linux, with a smoot
 - Add books by file picker or drag and drop; the library is a local folder or index.
 - Reading view: paginated layout, font family and size, line spacing, margins, justification.
 - Themes: light, dark, sepia. Follow the GNOME system light or dark setting.
-- Page turn: keyboard, mouse click or scroll, touchpad swipe. Page-turn animation (short slide or fold).
+- Page turn: keyboard, mouse click or scroll, touchpad swipe. Page-turn animation (short slide or fold), which can be switched off in settings and is on by default.
 - Table of contents navigation.
 - Save and restore reading position per book.
 - Bookmarks (add, list, jump).
@@ -68,8 +68,8 @@ Three layers:
 - Idle with the reader open and no input: no timers, no redraws, no wakeups. Verify with `powertop` and `perf`.
 - Page turn: animation runs only during the transition, around 250 to 300 ms, and then stops. Use GTK's frame clock, not a manual timer.
 - Animation technique: render the current and next pages to textures once, then animate a GPU transform on those textures. Do not re-layout text per frame.
-- Layout: lay out one chapter at a time, lazily, and cache the page map. Do not re-lay out the whole book on resize; re-lay out only the visible chapter, then the others as needed.
-- Parsing and layout run on the main thread only for the visible page. Heavy work (opening a large book, building the library index) runs on a worker thread and yields to the UI.
+- Layout (revised 2026-12-02, decision 0.4): crengine lays out the whole book at once and has no per-chapter layout, so the earlier chapter-at-a-time plan is dropped. Opening, resizing and changing text size run whole-book layout on a worker thread; the UI shows "Opening…" or "Reflowing…" (only if it takes longer than 250 ms) and ignores input until it finishes. Resize is debounced (150 ms) so dragging a window edge does not queue a layout per frame.
+- Rendering one page runs on the main thread. Heavy work (opening a large book, building the library index) runs on a worker thread.
 - Redraws are triggered only by input, a state change or an animation frame.
 - Targets (to be measured, not assumed):
   - Idle CPU: under 0.1 percent over one minute.
@@ -90,7 +90,7 @@ Three layers:
 1. Prototype: open an EPUB with crengine and show one page in a GTK4 window. Measure idle CPU with this prototype before adding features.
 2. Reader core: pagination, page turns, position saving, table of contents.
 3. Library: cover grid, add books, reading progress.
-4. Animation and polish: page-turn animation, themes, dark mode, controls auto-hide.
+4. Animation and polish: page-turn animation (including touchpad-driven; a setting, on by default, off when GNOME reduce-motion is set), themes, dark mode, controls auto-hide.
 5. Packaging: RPM and DEB builds with declared dependencies, tested on Fedora 45 and one Debian-based system.
 6. Measurement: run the battery and performance checks in section 6 and record the results in this file.
 
@@ -122,6 +122,12 @@ Three layers:
 - 0.2: Unique single-process application so several books share one GTK heap.
 - 0.3: GPL-3.0-or-later for the project; crengine's "or later" terms and the LGPL/GPL+ dependencies allow it.
 - 0.3: Application id is io.github.wyn-cmd.Pagewren, matching where the project is hosted.
+- 0.4: Persistence is SQLite (`$XDG_DATA_HOME/pagewren/pagewren.db`, WAL mode, schema version in `PRAGMA user_version`), used by the core layer only.
+- 0.4: Reading position is stored as an engine position string (crengine XPointer), not a page number, so it survives text-size and window-size changes. Saved on every page turn and chapter jump.
+- 0.4: Whole-book layout runs on a worker thread with an "Opening…" state (see section 6). Showing the saved page first while laying out in the background was rejected as too complex for the gain.
+- 0.4: The table of contents is a sidebar in overlay mode (it never resizes the page, because a resize forces a re-layout). Ctrl+T or the header button toggles it.
+- 0.4: Text size (Ctrl+plus, Ctrl+minus, Ctrl+0) is part of milestone 2, stored globally. Other text settings and themes stay in milestone 4.
+- 0.4: Page-turn input in milestone 2: keys, click on the left or right third, mouse wheel (one turn per notch), touchpad left/right or up/down flick (one turn per flick), touch-screen swipe. Animated, finger-following touchpad swipe is milestone 4.
 
 ## 12. Milestone 1 results (2026-12-02)
 
@@ -134,3 +140,14 @@ Measured with the prototype on real EPUBs, 60 s idle after 15 s warm-up, Wayland
 - Page render: about 3 to 10 ms.
 - crengine warns that its storage limits are exceeded on the 7,079-page book (cre_storage_size_factor).
 - Not yet measured: cold start to library (no library yet), page-turn CPU (no animation yet).
+
+## 13. Milestone 2 notes (2026-12-02)
+
+Built: SQLite store (src/core/store.*), engine position/TOC/re-layout API, reader window with contents sidebar, page indicator, text size, and the input methods in decision 0.4. Checks: `ctest` runs the store test; `er-check book.epub` checks position restore, position-preserving re-layout and TOC jumps (passes on 15 real books).
+
+Known limits:
+
+- crengine's font manager is process-global, so every engine call takes a process-wide lock. A long layout in one window (opening or reflowing a very large book) delays page turns in another window until it finishes.
+- Input handlers (click zones, wheel, flick, swipe, sidebar, text size keys) have not been exercised by a person yet. The flick threshold (40 scroll units) is a guess and needs tuning on a real touchpad.
+- The contents list is a plain list box built on first open. It is fine for hundreds of entries; a book with several thousand may open the sidebar slowly.
+- Not yet re-measured: idle CPU, memory and page-turn CPU with the milestone 2 code (milestone 6).
