@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to attach the packages to (e.g. v0.5.0)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -28,9 +33,10 @@ jobs:
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Check tag matches the project version
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
         run: |
-          tag="${GITHUB_REF_NAME#v}"
+          tag="${{ inputs.tag != '' && inputs.tag || github.ref_name }}"
+          tag="${tag#v}"
           version=$(sed -n 's/^project(pagewren VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
           echo "tag=$tag version=$version"
           test "$tag" = "$version"
@@ -61,8 +67,9 @@ jobs:
           path: dist/*
 
       - name: Attach packages to the GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.rpm
+          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          files: dist/*
           fail_on_unmatched_files: true

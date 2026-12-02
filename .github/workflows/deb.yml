@@ -5,34 +5,48 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to attach the package to (e.g. v0.5.0)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
 jobs:
   deb:
-    name: Build DEB (Ubuntu 24.04)
-    runs-on: ubuntu-24.04
+    name: Build DEB (Debian trixie)
+    runs-on: ubuntu-latest
+    container: debian:trixie
     steps:
+      - name: Install git in the container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+
       - name: Check out source
         uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Check tag matches the project version
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
         run: |
-          tag="${GITHUB_REF_NAME#v}"
+          tag="${{ inputs.tag != '' && inputs.tag || github.ref_name }}"
+          tag="${tag#v}"
           version=$(sed -n 's/^project(pagewren VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
           echo "tag=$tag version=$version"
           test "$tag" = "$version"
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential debhelper devscripts fakeroot cmake ninja-build pkg-config \
+          apt-get install -y --no-install-recommends \
+            build-essential debhelper fakeroot cmake ninja-build pkg-config \
             libgtk-4-dev libadwaita-1-dev libsqlite3-dev libfreetype-dev \
             libfribidi-dev libharfbuzz-dev libfontconfig-dev zlib1g-dev \
             libpng-dev libjpeg-dev libunibreak-dev libwebp-dev \
@@ -52,8 +66,9 @@ jobs:
           path: dist/*.deb
 
       - name: Attach packages to the GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
           files: dist/*.deb
           fail_on_unmatched_files: true
