@@ -35,6 +35,17 @@ struct EngineSettings {
   int lineSpacingPct = 100;             // 100..200
   bool forceFont = false;               // true: fontFamily overrides fonts set by the book's own CSS
   bool justify = false;                 // true forces justified paragraphs; false leaves the book's own alignment
+  bool spread = false;                  // true: two facing pages in the w x h viewport (a book spread); pages count singly
+};
+
+// A pixel rectangle in page-image coordinates.
+struct Rect {
+  int x = 0, y = 0, w = 0, h = 0;
+};
+
+// A passage of text: two engine position strings (start before end) and the text between them.
+struct TextRange {
+  std::string start, end, text;
 };
 
 // Title, author and cover thumbnail of a book, read without laying the book out.
@@ -80,6 +91,18 @@ class Engine {
   std::string pageSnippet(int maxChars);
 
   std::vector<TocEntry> toc();  // empty if the book has no table of contents
+
+  // ---- text selection (points are in page-image pixels, as rendered) ----
+  // The words between two points on the visible page or spread, grown to whole words. The points may
+  // be given in either order. False if neither point is over text.
+  bool selectBetween(int x1, int y1, int x2, int y2, TextRange& out);
+  // The word under a point. False if the point is not over text.
+  bool wordAt(int x, int y, TextRange& out);
+  // One rectangle per line for the part of a range that is on the visible page or spread. Empty if the
+  // range is not visible or the positions are not valid for this book.
+  std::vector<Rect> rangeRects(const std::string& start, const std::string& end);
+  // Page (0-based, current layout) holding the start of a range, or -1 if invalid.
+  int pageOfRange(const std::string& start, const std::string& end);
 
   std::string title() const;
   std::string author() const;

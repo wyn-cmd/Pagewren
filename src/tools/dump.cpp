@@ -21,6 +21,7 @@ int main(int argc, char** argv) {
   int w = argc > 4 ? std::atoi(argv[4]) : 900, h = argc > 5 ? std::atoi(argv[5]) : 700;
   er::EngineSettings s;
   if (argc > 6) s.fontSizePx = std::atoi(argv[6]);
+  s.spread = std::getenv("ER_SPREAD") != nullptr;  // two facing pages
   er::Engine e;
   auto t = Clock::now();
   if (!e.open(argv[1], w, h, s)) { std::fprintf(stderr, "open failed\n"); return 1; }

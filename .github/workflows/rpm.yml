@@ -43,7 +43,7 @@ jobs:
 
       - name: Install build dependencies
         run: >
-          dnf install -y rpm-build cmake ninja-build gcc-c++ desktop-file-utils appstream
+          dnf install -y rpm-build cmake ninja-build gcc-c++ python3 curl desktop-file-utils appstream
           'pkgconfig(gtk4)' 'pkgconfig(libadwaita-1)' 'pkgconfig(sqlite3)'
           'pkgconfig(fontconfig)' 'pkgconfig(freetype2)' 'pkgconfig(fribidi)'
           'pkgconfig(harfbuzz)' 'pkgconfig(zlib)' 'pkgconfig(libpng)'
@@ -55,6 +55,9 @@ jobs:
           packaging/make-tarball.sh
           mkdir -p "$HOME/rpmbuild/SOURCES"
           cp pagewren-*.tar.gz "$HOME/rpmbuild/SOURCES/"
+          # WordNet for the pagewren-wordnet subpackage; the spec verifies its sha256.
+          curl -fsSL -o "$HOME/rpmbuild/SOURCES/WordNet-3.0.tar.gz" \
+            https://wordnetcode.princeton.edu/3.0/WordNet-3.0.tar.gz
           rpmbuild -bb packaging/fedora/pagewren.spec --define "_topdir $HOME/rpmbuild"
           mkdir -p dist
           cp "$HOME"/rpmbuild/RPMS/*/pagewren-[0-9]*.rpm dist/

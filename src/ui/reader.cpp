@@ -6,13 +6,15 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
-#include <algorithm>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
+#include "annotate.h"
 #include "engine.h"
+#include "dict.h"
 #include "pageview.h"
 #include "prefs.h"
 #include "store.h"
@@ -34,6 +36,8 @@ constexpr gint64 kVelocityWindowUs = 120 * 1000;  // release speed is measured o
 constexpr guint kHideSeconds = 3;       // controls hide after this long without activity
 constexpr int kColumnBase = 860;        // widest reading column (logical px) at the default text size
 constexpr int kColumnMin = 700;         // ... and the narrowest cap, for small text
+constexpr int kSpreadAutoWidth = 1400;  // logical px: "Automatic" shows two pages at least this wide ...
+constexpr int kSpreadMinWidth = 1000;   // ... and "Two pages" at least this wide (each page stays readable)
 constexpr double kTopZone = 56;         // pointer this close to the top edge reveals the controls
 
 int nearestFontIndex(int px) {
@@ -50,11 +54,11 @@ struct Want {
   int w = 0, h = 0, font = 0, margin = 0;
   std::string family;
   int spacing = 100;
-  bool justify = false, forceFont = false;
+  bool justify = false, forceFont = false, spread = false;
   uint32_t text = 0, bg = 0xFFFFFF;
   bool operator==(const Want& o) const {
     return w == o.w && h == o.h && font == o.font && margin == o.margin && family == o.family && spacing == o.spacing &&
-           justify == o.justify && forceFont == o.forceFont && text == o.text && bg == o.bg;
+           justify == o.justify && forceFont == o.forceFont && spread == o.spread && text == o.text && bg == o.bg;
   }
   bool operator!=(const Want& o) const { return !(*this == o); }
   er::EngineSettings settings() const {
@@ -65,6 +69,7 @@ struct Want {
     s.lineSpacingPct = spacing;
     s.justify = justify;
     s.forceFont = forceFont;
+    s.spread = spread;
     s.textColor = text;
     s.backgroundColor = bg;
     return s;
@@ -85,6 +90,14 @@ struct Reader : std::enable_shared_from_this<Reader> {
   GtkWidget* toolbar = nullptr;
   ErPageView* view = nullptr;
   GtkWidget *side = nullptr, *sideStack = nullptr, *bmStack = nullptr, *bmList = nullptr, *bmButton = nullptr;
+  er::Dictionaries dictionaries;  // opened on the first Define
+  std::vector<er::Highlight> hls;
+  std::vector<int> hlFirst, hlLast;      // first and last page of each highlight in this layout (-1: not found)
+  std::optional<er::TextRange> pending;  // a selection waiting for a choice in the popover
+  int64_t activeHl = 0;                  // highlight the popover is for; 0: the pending selection
+  bool selecting = false;
+  double selX0 = 0, selY0 = 0;
+  GtkWidget *hlStack = nullptr, *hlList = nullptr;
   std::vector<er::Bookmark> marks;
   std::vector<int> marksPage;  // page of each bookmark in the current layout (-1: not found)
   std::set<int> markPages;
@@ -99,6 +112,8 @@ struct Reader : std::enable_shared_from_this<Reader> {
   Want want, applied;
   guint resizeTimer = 0, spinnerTimer = 0, hideTimer = 0;
   bool overHeader = false;
+  bool spreadNow = false;  // the layout we want: two facing pages
+  int areaW = 0;           // page widget width, logical px
   bool dragging = false, dragBlocked = false;
   int dragDir = 0;
   double dragProgress = 0;
@@ -117,38 +132,78 @@ struct Reader : std::enable_shared_from_this<Reader> {
     store->saveBookState(key, {engine.position(), progress});
   }
 
+  // Pages in view: one, or two facing pages in a spread (the layout in effect, not the one wanted).
+  int visiblePages() const { return applied.spread ? 2 : 1; }
+
+  bool spreadMarked() {
+    int cur = engine.currentPage();
+    for (int i = 0; i < visiblePages(); ++i)
+      if (markPages.count(cur + i)) return true;
+    return false;
+  }
+
   void updatePageLabel() {
-    std::string s = std::to_string(engine.currentPage() + 1) + " / " + std::to_string(engine.pageCount());
+    int cur = engine.currentPage(), total = engine.pageCount();
+    std::string s = std::to_string(cur + 1);
+    if (visiblePages() == 2 && cur + 2 <= total) s += "–" + std::to_string(cur + 2);
+    s += " / " + std::to_string(total);
     gtk_label_set_text(GTK_LABEL(pageLabel), s.c_str());
     if (bmButton) {
       updatingBm = true;
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(bmButton), markPages.count(engine.currentPage()) > 0);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(bmButton), spreadMarked());
       updatingBm = false;
     }
   }
 
+  // One page or a spread, from the preference and the window width.
+  bool wantSpread() const {
+    switch (prefs().pageLayout) {
+      case 1: return false;
+      case 2: return areaW >= kSpreadMinWidth;
+      default: return areaW >= kSpreadAutoWidth;
+    }
+  }
+
+  // Re-decides one page or two. The column cap doubles for a spread, so a change reports a new column
+  // size, which re-flows through resizeCb.
+  void updateSpread() {
+    spreadNow = wantSpread();
+    er_page_view_set_max_column(view, columnCap());
+  }
+
+  // A flip turns about the left edge of the page: for a spread that would swing both pages, so slide.
+  ErTurnStyle turnStyle() const {
+    ErTurnStyle st = static_cast<ErTurnStyle>(prefs().turnStyle);
+    return (st == ER_TURN_FLIP && visiblePages() == 2) ? ER_TURN_SLIDE : st;
+  }
+
   // The column is as wide as a comfortable line, in proportion to the text size, so a docked sidebar
   // fits beside it without changing the layout in any window wide enough for both.
-  int columnCap() const { return std::max(kColumnMin, kColumnBase * kFontLadder[fontIdx] / kDefaultFont); }
+  int columnCap() const {
+    int one = std::max(kColumnMin, kColumnBase * kFontLadder[fontIdx] / kDefaultFont);
+    return spreadNow ? 2 * one : one;
+  }
 
   // Renders the current page into a texture. dir != 0 animates the change (forward or back) when
   // animations are on; dir == 0 just shows the page.
   GdkTexture* renderTexture() {
     engine.render(page);
+    paintOverlays();
     updatePageLabel();
-    if (markPages.count(engine.currentPage())) drawRibbon();
+    for (int i = 0; i < visiblePages(); ++i)
+      if (markPages.count(engine.currentPage() + i)) drawRibbon(i);
     GBytes* bytes = g_bytes_new(page.pixels.data(), page.pixels.size());
     GdkTexture* t = gdk_memory_texture_new(page.width, page.height, GDK_MEMORY_B8G8R8X8, bytes, page.stride);
     g_bytes_unref(bytes);
     return t;
   }
 
-  // A bookmark ribbon in the top-right corner, drawn into the page image so it turns with the page.
-  void drawRibbon() {
+  // A bookmark ribbon in the top-right corner of a page, drawn into the page image so it turns with the page.
+  void drawRibbon(int pageIndex) {
     cairo_surface_t* s = cairo_image_surface_create_for_data(page.pixels.data(), CAIRO_FORMAT_RGB24, page.width,
                                                              page.height, page.stride);
     cairo_t* cr = cairo_create(s);
-    double k = scale, w = 26 * k, h = 46 * k, x = page.width - 44 * k;
+    double k = scale, w = 26 * k, h = 46 * k, x = (pageIndex + 1) * (page.width / visiblePages()) - 44 * k;
     cairo_move_to(cr, x, 0);
     cairo_line_to(cr, x + w, 0);
     cairo_line_to(cr, x + w, h);
@@ -164,7 +219,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
   void show(int dir) {
     GdkTexture* t = renderTexture();
     if (dir != 0 && er_page_view_has_page(view) && prefs_animations_on()) {
-      er_page_view_begin(view, t, dir, static_cast<ErTurnStyle>(prefs().turnStyle));
+      er_page_view_begin(view, t, dir, turnStyle());
       er_page_view_finish(view, TRUE);
     } else {
       er_page_view_set_page(view, t);
@@ -173,6 +228,171 @@ struct Reader : std::enable_shared_from_this<Reader> {
   }
 
   void rerender() { show(0); }
+
+  // ---- highlights and selection ----
+  // Pointer position (logical px, widget coordinates) to a position in the page image.
+  void toPagePx(double x, double y, int& px, int& py) const {
+    px = int((x - er_page_view_column_x(view)) * scale);
+    py = int(y * scale);
+  }
+
+  GdkRectangle widgetRect(const er::Rect& r) const {
+    return {r.x / scale + er_page_view_column_x(view), r.y / scale, std::max(1, r.w / scale), std::max(1, r.h / scale)};
+  }
+
+  bool onVisiblePages(size_t i) {
+    int cur = engine.currentPage(), last = cur + visiblePages() - 1;
+    return hlFirst[i] >= 0 && hlFirst[i] <= last && hlLast[i] >= cur;
+  }
+
+  // Tints the highlights and the pending selection into the page image, under the bookmark ribbon.
+  void paintOverlays() {
+    if (hls.empty() && !pending) return;
+    cairo_surface_t* s = cairo_image_surface_create_for_data(page.pixels.data(), CAIRO_FORMAT_RGB24, page.width,
+                                                             page.height, page.stride);
+    cairo_t* cr = cairo_create(s);
+    for (size_t i = 0; i < hls.size(); ++i) {
+      if (!onVisiblePages(i)) continue;
+      const HighlightColor& c = highlight_color(hls[i].color);
+      auto rects = engine.rangeRects(hls[i].start, hls[i].end);
+      for (auto& r : rects) {
+        cairo_set_source_rgba(cr, c.r, c.g, c.b, 0.42);
+        cairo_rectangle(cr, r.x, r.y, r.w, r.h);
+        cairo_fill(cr);
+      }
+      if (!hls[i].note.empty() && !rects.empty()) {  // a line under the last line marks a highlight with a note
+        const er::Rect& r = rects.back();
+        cairo_set_source_rgba(cr, c.r * 0.7, c.g * 0.7, c.b * 0.7, 0.95);
+        cairo_rectangle(cr, r.x, r.y + r.h - 2 * scale, r.w, 2 * scale);
+        cairo_fill(cr);
+      }
+    }
+    if (pending) {
+      cairo_set_source_rgba(cr, 0.21, 0.52, 0.89, 0.32);
+      for (auto& r : engine.rangeRects(pending->start, pending->end)) {
+        cairo_rectangle(cr, r.x, r.y, r.w, r.h);
+        cairo_fill(cr);
+      }
+    }
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+  }
+
+  void clearPending() {
+    if (!pending) return;
+    pending.reset();
+    rerender();
+  }
+
+  const er::Highlight* findHighlight(int64_t id) const {
+    for (auto& h : hls) if (h.id == id) return &h;
+    return nullptr;
+  }
+
+  // The notes list, the page and the stored state after any change to highlights.
+  void refreshAnnotations() {
+    recomputeMarks();
+    rerender();
+    rebuildNotes();
+  }
+
+  int64_t addHighlight(const er::TextRange& t, int color) {
+    if (!store) return 0;
+    std::string chapter = chapterForPage(engine.pageOfRange(t.start, t.end));
+    return store->addHighlight(key, t.start, t.end, t.text, chapter, color).value_or(0);
+  }
+
+  void define(const std::string& text) {
+    std::string q = er::dictionaryQuery(text);
+    std::vector<er::DictEntry> entries;
+    if (!q.empty()) entries = dictionaries.lookup(q);
+    annotate_define_dialog(window, q, entries, dictionaries.list().size(), er::Dictionaries::userDir());
+  }
+
+  void copyText(const std::string& text) {
+    gdk_clipboard_set_text(gtk_widget_get_clipboard(window), text.c_str());
+  }
+
+  // The colour, note, copy and remove choices over a selection (activeHl == 0) or a highlight.
+  void showPopover(const er::Rect& anchor) {
+    std::shared_ptr<Reader> self = shared_from_this();
+    const er::Highlight* h = activeHl ? findHighlight(activeHl) : nullptr;
+    if (activeHl && !h) return;
+    int64_t id = activeHl;
+    AnnotateActions a;
+    a.color = [self, id](int color) {
+      if (self->closed) return;
+      if (id) self->store->setHighlightColor(id, color);
+      else if (self->pending) self->addHighlight(*self->pending, color);
+      self->pending.reset();
+      self->refreshAnnotations();
+    };
+    a.note = [self, id]() {
+      if (self->closed) return;
+      std::string quote, existing;
+      std::optional<er::TextRange> sel;
+      if (id) {
+        if (const er::Highlight* h2 = self->findHighlight(id)) { quote = h2->text; existing = h2->note; }
+      } else if (self->pending) {
+        sel = self->pending;  // by value: the popover closing clears the pending selection
+        quote = sel->text;
+      }
+      if (!id && !sel) return;
+      annotate_note_dialog(self->window, quote, existing, [self, id, sel](const std::string& note) {
+        if (self->closed || !self->store) return;
+        int64_t target = id ? id : self->addHighlight(*sel, 0);
+        if (target) self->store->setHighlightNote(target, note);
+        self->refreshAnnotations();
+      });
+    };
+    a.define = [self, id]() {
+      if (self->closed) return;
+      if (id) { if (const er::Highlight* h2 = self->findHighlight(id)) self->define(h2->text); }
+      else if (self->pending) self->define(self->pending->text);
+    };
+    a.copy = [self, id]() {
+      if (self->closed) return;
+      if (id) { if (const er::Highlight* h2 = self->findHighlight(id)) self->copyText(h2->text); }
+      else if (self->pending) self->copyText(self->pending->text);
+    };
+    if (id) a.remove = [self, id]() {
+      if (self->closed) return;
+      self->store->removeHighlight(id);
+      self->refreshAnnotations();
+    };
+    a.closed = [self]() {
+      if (self->closed) return;
+      self->activeHl = 0;
+      self->clearPending();  // a selection nobody acted on just goes away
+    };
+    GdkRectangle rect = widgetRect(anchor);
+    annotate_popover_show(area, rect, h ? h->color : -1, h != nullptr, h && !h->note.empty(), std::move(a));
+  }
+
+  void openPending() {
+    if (!pending) return;
+    auto rects = engine.rangeRects(pending->start, pending->end);
+    if (rects.empty()) { clearPending(); return; }
+    activeHl = 0;
+    showPopover(rects.back());
+  }
+
+  // A click on a highlighted word opens its popover. True if it hit one.
+  bool hitHighlight(double x, double y) {
+    int px, py;
+    toPagePx(x, y, px, py);
+    for (size_t i = 0; i < hls.size(); ++i) {
+      if (!onVisiblePages(i)) continue;
+      for (auto& r : engine.rangeRects(hls[i].start, hls[i].end)) {
+        if (px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h) {
+          activeHl = hls[i].id;
+          showPopover(r);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   Want makeWant(int w, int h) const {
     ThemeColors c = prefs_theme_colors();
@@ -185,6 +405,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
     n.spacing = prefs().lineSpacing;
     n.justify = prefs().justify;
     n.forceFont = prefs().fontChoice != 0;  // the default font leaves the book's own fonts alone
+    n.spread = spreadNow;
     n.text = c.text;
     n.bg = c.background;
     return n;
@@ -193,6 +414,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
   // The shared preferences changed: re-flow if a text or colour setting differs from what is laid out.
   void prefsChanged() {
     if (closed || want.w <= 0 || want.h <= 0) return;
+    updateSpread();  // may report a new column size (resizeCb), which rebuilds want itself
     want = makeWant(want.w, want.h);
     er_page_view_set_background(view, want.bg);
     pump();
@@ -246,7 +468,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
       return;
     }
     GdkTexture* t = renderTexture();
-    er_page_view_begin(view, t, dir, static_cast<ErTurnStyle>(prefs().turnStyle));
+    er_page_view_begin(view, t, dir, turnStyle());
     g_object_unref(t);
     dragging = true;
     dragDir = dir;
@@ -313,6 +535,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
   void recomputeMarks();
   void toggleBookmark();
   void rebuildBookmarks();
+  void rebuildNotes();
   std::string chapterForPage(int page);
 };
 
@@ -369,6 +592,7 @@ void jobDone(GObject*, GAsyncResult*, gpointer data) {
   if (adw_overlay_split_view_get_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(r->split))) {
     r->buildToc();
     r->rebuildBookmarks();
+    r->rebuildNotes();
   }
 }
 
@@ -456,7 +680,16 @@ void Reader::recomputeMarks() {
   marks.clear();
   marksPage.clear();
   markPages.clear();
+  hls.clear();
+  hlFirst.clear();
+  hlLast.clear();
   if (!store || !opened) return;
+  hls = store->highlights(key);
+  for (auto& h : hls) {
+    int first = engine.pageOfPosition(h.start), last = engine.pageOfPosition(h.end);
+    hlFirst.push_back(first);
+    hlLast.push_back(last < first ? first : last);  // an end the engine cannot place still has its start page
+  }
   marks = store->bookmarks(key);
   for (auto& m : marks) {
     int p = engine.pageOfPosition(m.position);
@@ -468,9 +701,9 @@ void Reader::recomputeMarks() {
 void Reader::toggleBookmark() {
   if (!ready() || !store) return;
   int cur = engine.currentPage();
-  if (markPages.count(cur)) {
+  if (spreadMarked()) {
     for (size_t i = 0; i < marks.size(); ++i)
-      if (marksPage[i] == cur) store->removeBookmark(marks[i].id);
+      if (marksPage[i] >= cur && marksPage[i] < cur + visiblePages()) store->removeBookmark(marks[i].id);
   } else {
     std::string snippet = engine.pageSnippet(90);
     if (snippet.empty()) snippet = "Page " + std::to_string(cur + 1);  // an image-only page has no text
@@ -535,12 +768,71 @@ void Reader::rebuildBookmarks() {
   gtk_stack_set_visible_child_name(GTK_STACK(bmStack), marks.empty() ? "empty" : "list");
 }
 
+void noteDelete(GtkButton* b, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  int64_t id = static_cast<int64_t>(reinterpret_cast<intptr_t>(g_object_get_data(G_OBJECT(b), "hl-id")));
+  if (!r->ready() || !r->store) return;
+  r->store->removeHighlight(id);
+  r->refreshAnnotations();
+}
+
+void noteActivated(GtkListBox*, GtkListBoxRow* row, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  if (!r->ready()) return;
+  int64_t id = static_cast<int64_t>(reinterpret_cast<intptr_t>(g_object_get_data(G_OBJECT(row), "hl-id")));
+  if (const er::Highlight* h = r->findHighlight(id)) {
+    if (r->engine.goToPosition(h->start)) r->afterMove();
+  }
+  gtk_widget_grab_focus(r->area);
+}
+
+void Reader::rebuildNotes() {
+  if (!hlList) return;
+  gtk_list_box_remove_all(GTK_LIST_BOX(hlList));
+  std::vector<size_t> order(hls.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return hlFirst[a] < hlFirst[b]; });
+  for (size_t i : order) {
+    const er::Highlight& h = hls[i];
+    GtkWidget* row = adw_action_row_new();
+    adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);  // book text may contain & or <
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), h.text.c_str());
+    adw_action_row_set_title_lines(ADW_ACTION_ROW(row), 2);
+    std::string sub = h.note.empty() ? h.chapter : h.note;
+    if (!sub.empty()) adw_action_row_set_subtitle(ADW_ACTION_ROW(row), sub.c_str());
+    adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(row), 3);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
+    const HighlightColor& c = highlight_color(h.color);
+    GtkWidget* swatch = gtk_label_new(nullptr);
+    char mark[96];
+    std::snprintf(mark, sizeof mark, "<span foreground=\"#%02x%02x%02x\" size=\"x-large\">▌</span>", int(c.r * 255),
+                  int(c.g * 255), int(c.b * 255));
+    gtk_label_set_markup(GTK_LABEL(swatch), mark);
+    adw_action_row_add_prefix(ADW_ACTION_ROW(row), swatch);
+    GtkWidget* pg = gtk_label_new(hlFirst[i] >= 0 ? std::to_string(hlFirst[i] + 1).c_str() : "");
+    gtk_widget_add_css_class(pg, "dim-label");
+    gtk_widget_add_css_class(pg, "numeric");
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), pg);
+    GtkWidget* del = gtk_button_new_from_icon_name("user-trash-symbolic");
+    gtk_widget_add_css_class(del, "flat");
+    gtk_widget_set_valign(del, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(del, "Remove highlight");
+    g_object_set_data(G_OBJECT(del), "hl-id", reinterpret_cast<gpointer>(static_cast<intptr_t>(h.id)));
+    g_signal_connect(del, "clicked", G_CALLBACK(noteDelete), this);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), del);
+    g_object_set_data(G_OBJECT(row), "hl-id", reinterpret_cast<gpointer>(static_cast<intptr_t>(h.id)));
+    gtk_list_box_append(GTK_LIST_BOX(hlList), row);
+  }
+  gtk_stack_set_visible_child_name(GTK_STACK(hlStack), hls.empty() ? "empty" : "list");
+}
+
 void sidebarToggled(GObject*, GParamSpec*, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
   bool shown = adw_overlay_split_view_get_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(r->split));
   if (shown) {
     r->buildToc();
     r->rebuildBookmarks();
+    r->rebuildNotes();
   } else {
     gtk_widget_grab_focus(r->area);
   }
@@ -552,6 +844,13 @@ gboolean resizeTimerCb(gpointer data) {
   r->resizeTimer = 0;
   r->pump();
   return G_SOURCE_REMOVE;
+}
+
+void widthCb(int width, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  r->areaW = width;
+  bool was = r->spreadNow;
+  if (r->wantSpread() != was) r->updateSpread();
 }
 
 void resizeCb(int w, int h, gpointer data) {
@@ -595,6 +894,20 @@ gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, g
     }
     return FALSE;
   }
+  if (r->pending && key == GDK_KEY_Escape) {
+    r->clearPending();
+    return TRUE;
+  }
+  if (r->pending && ctrl && (key == GDK_KEY_c || key == GDK_KEY_C)) {
+    r->copyText(r->pending->text);
+    return TRUE;
+  }
+  if (r->pending && ctrl && (key == GDK_KEY_d || key == GDK_KEY_D)) {
+    std::string text = r->pending->text;
+    r->clearPending();
+    r->define(text);
+    return TRUE;
+  }
   if (key == GDK_KEY_Escape) {  // the way to the controls for keyboard users
     r->toggleControls();
     return TRUE;
@@ -618,8 +931,12 @@ gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, g
 }
 
 // Click the left third to go back, the right third to go forward, the middle to show or hide the controls.
-void clickCb(GtkGestureClick*, int, double x, double, gpointer data) {
+void clickCb(GtkGestureClick*, int, double x, double y, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
+  if (r->ready() && (r->pending || r->hitHighlight(x, y))) {  // a highlight's popover, or dismissing a selection
+    r->clearPending();
+    return;
+  }
   double w = gtk_widget_get_width(r->area);
   if (x < w / 3) r->turn(-1);
   else if (x > 2 * w / 3) r->turn(+1);
@@ -695,6 +1012,54 @@ void swipeCb(GtkGestureSwipe*, double vx, double vy, gpointer data) {
 }
 
 // ---- lifetime ----
+// Mouse: drag across text to select it. A plain click or touch swipe still turns pages (the drag gesture
+// claims the sequence only once the pointer has moved a few pixels). Touch: long-press selects a word.
+void dragBeginCb(GtkGestureDrag* g, double x, double y, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  r->selecting = false;
+  r->selX0 = x;
+  r->selY0 = y;
+  GdkDevice* dev = gtk_gesture_get_device(GTK_GESTURE(g));
+  if (dev && gdk_device_get_source(dev) == GDK_SOURCE_TOUCHSCREEN) gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_DENIED);
+}
+
+void dragUpdateCb(GtkGestureDrag* g, double dx, double dy, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  if (!r->ready() || r->dragging) return;
+  if (!r->selecting) {
+    if (std::hypot(dx, dy) < 6) return;
+    r->selecting = true;
+    gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+  }
+  int x1, y1, x2, y2;
+  r->toPagePx(r->selX0, r->selY0, x1, y1);
+  r->toPagePx(r->selX0 + dx, r->selY0 + dy, x2, y2);
+  er::TextRange t;
+  if (!r->engine.selectBetween(x1, y1, x2, y2, t)) return;
+  if (r->pending && r->pending->start == t.start && r->pending->end == t.end) return;
+  r->pending = t;
+  r->rerender();
+}
+
+void dragEndCb(GtkGestureDrag*, double, double, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  if (!r->selecting) return;
+  r->selecting = false;
+  r->openPending();
+}
+
+void longPressCb(GtkGestureLongPress*, double x, double y, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  if (!r->ready() || r->dragging) return;
+  int px, py;
+  r->toPagePx(x, y, px, py);
+  er::TextRange t;
+  if (!r->engine.wordAt(px, py, t)) return;
+  r->pending = t;
+  r->rerender();
+  r->openPending();
+}
+
 void windowDestroyed(GtkWidget*, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
   r->closed = true;
@@ -758,6 +1123,7 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   er_page_view_set_background(r->view, prefs_theme_colors().background);
   er_page_view_set_max_column(r->view, r->columnCap());
   er_page_view_set_resize_callback(r->view, resizeCb, r.get());
+  er_page_view_set_width_callback(r->view, widthCb, r.get());
 
   r->loading = centeredStatus(nullptr, "Opening…", nullptr, true);
   r->errorPage = centeredStatus("dialog-error-symbolic", "Could not open this book",
@@ -833,13 +1199,30 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   gtk_stack_add_named(GTK_STACK(r->bmStack), bmEmpty, "empty");
   gtk_stack_add_named(GTK_STACK(r->bmStack), bmScroller, "list");
 
+  r->hlList = gtk_list_box_new();
+  gtk_widget_add_css_class(r->hlList, "navigation-sidebar");
+  g_signal_connect(r->hlList, "row-activated", G_CALLBACK(noteActivated), r.get());
+  GtkWidget* hlScroller = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(hlScroller), r->hlList);
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(hlScroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  GtkWidget* hlEmpty = adw_status_page_new();
+  adw_status_page_set_icon_name(ADW_STATUS_PAGE(hlEmpty), "document-edit-symbolic");
+  adw_status_page_set_title(ADW_STATUS_PAGE(hlEmpty), "No highlights");
+  adw_status_page_set_description(ADW_STATUS_PAGE(hlEmpty), "Drag across text to highlight it or add a note.");
+  gtk_widget_add_css_class(hlEmpty, "compact");
+  r->hlStack = gtk_stack_new();
+  gtk_stack_add_named(GTK_STACK(r->hlStack), hlEmpty, "empty");
+  gtk_stack_add_named(GTK_STACK(r->hlStack), hlScroller, "list");
+
   AdwViewStack* tabs = ADW_VIEW_STACK(adw_view_stack_new());
   adw_view_stack_add_titled_with_icon(tabs, tocScroller, "contents", "Contents", "view-list-symbolic");
   adw_view_stack_add_titled_with_icon(tabs, r->bmStack, "bookmarks", "Bookmarks", "user-bookmarks-symbolic");
+  adw_view_stack_add_titled_with_icon(tabs, r->hlStack, "notes", "Notes", "document-edit-symbolic");
   r->sideStack = GTK_WIDGET(tabs);
   GtkWidget* switcher = adw_view_switcher_new();
   adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(switcher), tabs);
-  adw_view_switcher_set_policy(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_SWITCHER_POLICY_WIDE);
+  // Three tabs do not fit with labels in a 300 px sidebar: icons only, with the names as tooltips.
+  adw_view_switcher_set_policy(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_SWITCHER_POLICY_NARROW);
   GtkWidget* sideHeader = adw_header_bar_new();
   adw_header_bar_set_title_widget(ADW_HEADER_BAR(sideHeader), switcher);
   adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(sideHeader), FALSE);
@@ -872,6 +1255,16 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   g_signal_connect(scroll, "scroll", G_CALLBACK(scrollCb), r.get());
   g_signal_connect(scroll, "scroll-end", G_CALLBACK(scrollEndCb), r.get());
   gtk_widget_add_controller(r->area, scroll);
+  GtkGesture* drag = gtk_gesture_drag_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(drag), GDK_BUTTON_PRIMARY);
+  g_signal_connect(drag, "drag-begin", G_CALLBACK(dragBeginCb), r.get());
+  g_signal_connect(drag, "drag-update", G_CALLBACK(dragUpdateCb), r.get());
+  g_signal_connect(drag, "drag-end", G_CALLBACK(dragEndCb), r.get());
+  gtk_widget_add_controller(r->area, GTK_EVENT_CONTROLLER(drag));
+  GtkGesture* press = gtk_gesture_long_press_new();
+  gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(press), TRUE);
+  g_signal_connect(press, "pressed", G_CALLBACK(longPressCb), r.get());
+  gtk_widget_add_controller(r->area, GTK_EVENT_CONTROLLER(press));
   GtkGesture* swipe = gtk_gesture_swipe_new();
   gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(swipe), TRUE);
   g_signal_connect(swipe, "swipe", G_CALLBACK(swipeCb), r.get());

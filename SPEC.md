@@ -221,3 +221,82 @@ Known limits:
 - Only an SVG icon is installed; there are no 128 or 256 px PNG fallbacks for environments that do not read scalable icons.
 - The desktop entry uses `--add`, so every file-manager open copies the book into the library (decision 0.5); there is no "read in place" file-manager action.
 - Release 0.5.0 is the first release whose RPM and DEB are built by the GitHub Actions workflows (`.github/workflows/rpm.yml` and `deb.yml`). Both builds passed and the RPM, DEB and vendored source tarball are attached to the v0.5.0 release.
+
+## 18. Milestone 7 results (2026-12-02)
+
+Machine: 16 logical CPUs, 32 GB RAM, Fedora 45, Wayland, release build from `build/`. Each run used a scratch `XDG_DATA_HOME` and `XDG_CONFIG_HOME`, so the real library was not touched. Books: "The Social Contract & Discourses" (507 KB EPUB) and "The Occult Book" (32 MB EPUB, 782 pages in the dark theme). CPU was read from `/proc/<pid>/stat` and `perf stat` (user time only, `task-clock:u`). Memory was read from `smaps_rollup` 15 s after launch.
+
+| Target | Result | Verdict |
+| --- | --- | --- |
+| Idle CPU under 0.1 percent over one minute | After a 15 s settle, three 60 s windows per book: small book 0.004, 0.047 and 0.0004 percent; large book 0.036, 0.0005 and 0.012 percent. Zero wakeups were not verified. | Met |
+| Memory with one book open, under 128 MB RSS | Small book 125 MB, large book 123 MB | Met, by 3 to 5 MB |
+| Memory (PSS), under 64 MB | Small book 55 MB, large book 55 MB. Library with no book open: 28 MB. These PSS values were measured with no other GTK4 process running, so they are not the shared-library case the target describes. | Met, with that caveat |
+| Page turn under 5 percent CPU for the transition | One person tapped Right on the small book for 40 s; 32 CPU bursts were seen, 10 to 30 ms of CPU each (mean 16 ms). Against a 250 to 300 ms transition that is about 3 to 10 percent, mean about 5.5 percent. | Not shown: at the limit |
+| Cold start to library under 1 second | Not measured | Open |
+
+Known limits:
+
+- Page-turn CPU resolution is 10 ms (kernel clock ticks), so the mean of 16 ms per turn is uncertain by about a third. Only 40 s of keyboard turns on one small book were captured. Touchpad swipes, the large book and page turns while the sidebar is open were not measured. The 32 bursts exceed the roughly 20 taps counted, so some bursts may be other input (clicks, focus), and the per-turn figure could be lower.
+- Idle CPU right after opening is not idle: the first seconds are whole-book layout (a 1.2 percent average over the first 30 s on the small book). The 0.1 percent target applies once layout has finished.
+- `powertop` and `perf` wakeup counts were not captured. `perf stat` reported 0 context switches for the idle windows, but that counter covers user time only here and is not proof of zero wakeups.
+- The first measurement pass in this milestone opened a file name that did not exist, so the app showed an error page. Those numbers were discarded; every figure above is from a run on a book confirmed to open with `er-check`.
+- Cold start to library was not measured accurately. A coarse reading of about 2 s includes a 1 s sleep in the script and a one-second polling step, so it neither confirms nor refutes the 1 s target.
+- Memory is close to its limit. Memory is 123 to 125 MB on both books, so a larger book or a text-size change could cross 128 MB. Library covers add about 0.5 MB each.
+
+## 19. Post-milestone fixes (2026-12-02)
+
+- Dark and sepia themes were defeated by books that paint their own page. A Project Gutenberg EPUB sets `body { background-color: white; color: black }`, so the dark theme showed a white page with black text. The engine stylesheet now clears element backgrounds and sets the text colour with `!important` whenever the page colour is not white; a white page keeps the book's own styling. A theme change now rebuilds the stylesheet (colour changes previously did not). Found by running `er-check` on real books: it failed on 2 of 44 (Gutenberg-derived) and now passes on all 44.
+- Installed 128 and 256 px PNG icons next to the SVG (CMake install rules and the RPM `%files`). The DEB picks them up through the CMake install.
+- `er-check` prints the actual top-left pixel when the dark-theme background assertion fails.
+- Section 17's note that `er-check` was not re-run on real books is superseded: it was run on 44 real EPUBs on this machine.
+
+Limits: the fix is verified by pixel assertion only. Nobody has looked at a dark-theme page yet, and the book's own table shading and link colours are flattened in dark and sepia themes. A book with a white page colour in a custom theme is out of scope. The "read in place" file-manager action was not done: it needs a second desktop entry whose placement in "Open With" depends on the desktop environment, so it needs a person to check.
+
+## 20. v2 work: two-page spread (2026-12-02)
+
+Section 3 listed highlights, notes and dictionary lookup as v2 candidates. Confirmed 2026-12-02: selection is a mouse drag (or touch long-press then drag), while a plain click or swipe still turns pages; a small popup over the selection offers colours, Add note, Copy and Define. A two-page "book view" was added to the same round.
+
+Built (two-page spread):
+
+- Engine: `EngineSettings::spread` lays out two facing pages in the viewport (crengine's two visible pages, counted singly). A turn moves a whole spread (page 400 to 402 in `er-check`), a spread starts on an even page, and position and bookmarks survive switching between one page and two. `er-check` covers all of this on real books; `er-dump` renders a spread when `ER_SPREAD` is set.
+- UI: a "Pages" preference (Automatic, One page, Two pages). Automatic uses a spread when the page area is at least 1400 logical px wide, "Two pages" when it is at least 1000. The reading column cap doubles for a spread. The page label reads "N–M / total". Bookmark ribbons are drawn on the bookmarked page of the spread, and Ctrl+B adds or removes bookmarks for either page. A flip turn becomes a slide in a spread.
+
+Limits: the spread was checked in the engine (rendered image looked right) and the app launches with the code, but no person has seen a spread in the real window. The default window is 900 px wide, so Automatic only shows two pages after the window is widened or maximised. Docking the sidebar in a window just wide enough can drop below the threshold and re-flow to one page. In a spread the left page shows no gutter shadow or spine, and the page-turn slide moves both pages together. Page numbers still count single pages.
+
+## 21. v2 work: highlights and notes (2026-12-02)
+
+Built:
+
+- Store: schema 4 adds a `highlights` table (start and end engine positions, the highlighted text, an optional note, the chapter, a colour index 0 to 3). Highlights are deleted with their book. `ctest` covers add, list, colour and note changes (including a note with quotes and SQL text), removal, per-book separation, cascade on library removal and the 3 to 4 upgrade.
+- Engine: `selectBetween` (words between two page-image points, either order, grown to whole words), `wordAt`, `rangeRects` (one rectangle per line, in page-image pixels, for the part of a range on the visible page or spread) and `pageOfRange`. `er-check` covers them on all 44 real books, including a spread and a re-layout. A drag end that lands on a picture falls back to the nearest text.
+- UI: dragging with the mouse selects text; a plain click or touch swipe still turns pages. A popover offers four colours, Add or Edit note, Copy and (for an existing highlight) Remove. Clicking a highlight opens the same popover. Highlights are tinted into the page image, and a highlight with a note has an underline. Escape clears a selection, Ctrl+C copies it. A touch long-press selects a word. A "Notes" tab in the sidebar lists highlights in page order (text, note or chapter, page, colour bar), jumps on click and deletes. The sidebar tabs are icons only so three fit.
+
+Checked by driving the real app in-process (an LD_PRELOAD script that emitted the key and gesture signals and saved widget snapshots, not committed): drag selection, whole-word snapping, the popover, creating a highlight in each colour, persistence in the database, the Notes tab, the note dialog (a note with "&" and "<test>" saved and shown as plain text), and a dark theme with highlights.
+
+Limits:
+
+- Never driven by a real pointer: the drag threshold (6 px), the touch long-press, and a drag that crosses a page edge in a spread. Touch cannot extend a selection beyond one word.
+- A selection spanning two pages shows only the part on the visible page or spread; the whole range is stored.
+- An edit to a highlight's range is not possible: remove it and select again.
+- Highlight tint is drawn over the text at 42 percent opacity; legibility in the sepia theme was not looked at.
+- There is no export of highlights and notes yet. Dictionary lookup is described in section 22.
+
+## 22. v2 work: dictionary lookup, StarDict and WordNet (2026-12-02)
+
+- Core (`src/core/dict.*`): reads StarDict dictionaries (`.ifo`, `.idx`, `.dict` or dictzip `.dict.dz`, optional `.syn`), including `sametypesequence` and per-entry type markers, text and HTML-ish entries. Lookup is case-insensitive (binary search over the sorted index, with a fallback for an unsorted one) and tries the word as given, lower case, without a possessive, then simple inflection stems (-s, -es, -ies, -ed, -ing, -er, -est, -ly). A damaged or unreadable dictionary is skipped rather than failing the lookup. Dictionaries are opened lazily on the first Define.
+- Search folders: `$XDG_DATA_HOME/pagewren/dictionaries` (default `~/.local/share/pagewren/dictionaries`), the same under each `$XDG_DATA_DIRS` entry, the `stardict/dic` equivalents and `~/.stardict/dic`. `PAGEWREN_DICT_PATH` (colon separated) replaces the list. `er-define word` looks a word up from the command line.
+- UI: "Define" in the selection popover and Ctrl+D open a dialog with results grouped by dictionary. With no dictionary installed it says where to put one; with no match it says so.
+- WordNet 3.0: `data/wordnet/make-stardict.py` converts the Princeton database (not stored in the repository) to StarDict, with 147,306 entries and 4,063 irregular forms ("mice", "went") as synonyms; the result is about 11 MB. The Princeton licence is installed beside it. `-DPAGEWREN_WORDNET_DIR=<WordNet-3.0/dict>` builds and installs it. The RPM spec builds it as the separate `pagewren-wordnet` subpackage (licence "WordNet"), and the RPM workflow downloads the tarball and the spec checks its sha256.
+- Tests: `ctest` `dict` builds plain, dictzip, unsorted, multi-field, HTML and corrupt fixtures. The built RPMs (main and wordnet) were produced locally and their file lists checked; they were not installed. The Define dialog was viewed in the real window with WordNet and with no dictionary.
+
+Limits:
+
+- DEB packaging has no WordNet yet (not built or tested here); on Debian and Ubuntu, convert it by hand per `data/wordnet/README.md`.
+- The CI workflow change (download step) has not run on GitHub.
+- Stemming is simple: some inflections are not found (WordNet's irregular forms are covered through synonyms; other dictionaries rely on the simple rules).
+- The first WordNet lookup takes about 50 ms, later ones under 1 ms; the dictionary adds roughly 4 to 7 MB of memory once used, not measured against the memory target.
+- Only StarDict is supported (no dictd, MDict or online lookup). Entries with images or audio resources show text only.
+
+## 23. Release 0.6.0 (2026-12-02)
+
+Version bumped to 0.6.0 for the v2 work in sections 20 to 22: two-page spread, highlights and notes, and dictionary lookup. The release build compiles and `ctest` passes (store and dict). The RPM gains a `pagewren-wordnet` subpackage, and 128 and 256 px PNG icons are installed beside the SVG. The DEB does not include WordNet yet.
