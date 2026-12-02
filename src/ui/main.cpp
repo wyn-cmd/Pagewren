@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 
+#include "library.h"
 #include "reader.h"
 #include "store.h"
 
@@ -12,18 +13,22 @@ namespace {
 // Process-wide: the application is unique, so every window shares one store.
 std::unique_ptr<er::Store> g_store;
 
-// An empty path shows a placeholder until the library view exists (milestone 3).
+// Shown only when the database cannot be opened, so there is no library to show.
 void open_placeholder(GtkApplication* gapp) {
   GtkWidget* window = adw_application_window_new(gapp);
   gtk_window_set_default_size(GTK_WINDOW(window), 900, 700);
   GtkWidget* page = adw_status_page_new();
-  adw_status_page_set_title(ADW_STATUS_PAGE(page), "No book open");
-  adw_status_page_set_description(ADW_STATUS_PAGE(page), "Run pagewren book.epub to open a book.");
+  adw_status_page_set_title(ADW_STATUS_PAGE(page), "Library unavailable");
+  adw_status_page_set_description(ADW_STATUS_PAGE(page),
+                                  "Pagewren could not open its database. You can still run pagewren book.epub to read a file.");
   adw_application_window_set_content(ADW_APPLICATION_WINDOW(window), page);
   gtk_window_present(GTK_WINDOW(window));
 }
 
-void on_activate(GApplication* gapp, gpointer) { open_placeholder(GTK_APPLICATION(gapp)); }
+void on_activate(GApplication* gapp, gpointer) {
+  if (g_store) library_window_show(GTK_APPLICATION(gapp), g_store.get());
+  else open_placeholder(GTK_APPLICATION(gapp));
+}
 
 // Unique app: a second launch reaches this process and opens another window, sharing GTK state.
 void on_open(GApplication* gapp, GFile** files, int n, const char*, gpointer) {

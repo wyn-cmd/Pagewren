@@ -8,6 +8,6 @@ target_link_libraries(er_core PRIVATE PkgConfig::SQLITE)
 target_compile_options(er_core PRIVATE -Wall -Wextra)
 
 add_executable(er-store-test store_test.cpp)
-target_link_libraries(er-store-test PRIVATE er_core)
+target_link_libraries(er-store-test PRIVATE er_core PkgConfig::SQLITE)
 target_compile_options(er-store-test PRIVATE -Wall -Wextra)
 add_test(NAME store COMMAND er-store-test)

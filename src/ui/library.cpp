@@ -1,0 +1,625 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Library window: a grid of covers backed by the store. The grid recycles its widgets, so only the
+// visible covers are decoded and held in memory. Importing a book (hash, copy, metadata, cover) runs
+// on a worker thread, one book at a time; every store call happens on the main thread.
+#include "library.h"
+
+#include <algorithm>
+#include <cctype>
+#include <deque>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "engine.h"
+#include "reader.h"
+#include "store.h"
+
+namespace {
+
+constexpr int kThumbW = 300, kThumbH = 450;  // stored thumbnail box (2x the card, for HiDPI)
+constexpr int kCoverW = 150, kCoverH = 225;  // card cover size in logical pixels
+
+struct Library;
+struct Card;
+GtkWidget* g_window = nullptr;
+
+// Collapse whitespace; a line break inside a metadata field (some books list authors one per line)
+// becomes a comma.
+std::string tidy(const std::string& s) {
+  std::string out;
+  bool space = false, newline = false;
+  for (unsigned char c : s) {
+    if (std::isspace(c)) {
+      space = true;
+      newline = newline || c == '\n' || c == '\r';
+      continue;
+    }
+    if (space && !out.empty()) out += newline ? ", " : " ";
+    space = newline = false;
+    out += static_cast<char>(c);
+  }
+  return out;
+}
+
+bool writePng(const er::PageImage& img, const std::string& path) {
+  cairo_surface_t* s = cairo_image_surface_create_for_data(const_cast<uint8_t*>(img.pixels.data()), CAIRO_FORMAT_RGB24,
+                                                           img.width, img.height, img.stride);
+  std::string tmp = path + ".part";
+  bool ok = cairo_surface_write_to_png(s, tmp.c_str()) == CAIRO_STATUS_SUCCESS;
+  cairo_surface_destroy(s);
+  std::error_code ec;
+  if (ok) std::filesystem::rename(tmp, path, ec);
+  if (!ok || ec) { std::filesystem::remove(tmp, ec); return false; }
+  return true;
+}
+
+// ---- importing ----
+struct Summary {
+  int added = 0, duplicates = 0;
+  std::vector<std::string> failed;  // "file: reason"
+  std::string lastTitle;
+};
+
+struct ImportJob {
+  std::shared_ptr<Library> lib;
+  std::string src;
+  // results, filled by the worker
+  std::string hash, title, author, error;
+  bool copied = false;  // the worker created the copy (so it may delete it again)
+};
+
+struct Library : std::enable_shared_from_this<Library> {
+  GtkApplication* app = nullptr;
+  er::Store* store = nullptr;
+  GtkWidget *window = nullptr, *toasts = nullptr, *stack = nullptr, *grid = nullptr, *spinner = nullptr;
+  GtkStringList* ids = nullptr;  // item strings are decimal entry ids
+  GtkSingleSelection* selection = nullptr;
+  std::vector<er::LibraryEntry> entries;
+  std::unordered_map<std::string, size_t> index;  // id string -> position in entries
+  bool closed = false, importing = false;
+  std::deque<std::string> queue;
+  Summary summary;
+
+  const er::LibraryEntry* find(const char* id) const {
+    auto it = index.find(id ? id : "");
+    return it == index.end() ? nullptr : &entries[it->second];
+  }
+
+  void toast(const std::string& text) {
+    AdwToast* t = adw_toast_new(text.c_str());
+    adw_toast_set_timeout(t, 4);
+    adw_toast_overlay_add_toast(ADW_TOAST_OVERLAY(toasts), t);
+  }
+
+  void showPage() { gtk_stack_set_visible_child_name(GTK_STACK(stack), entries.empty() ? "empty" : "grid"); }
+
+  // Replace the whole model.
+  void reload() {
+    guint old = g_list_model_get_n_items(G_LIST_MODEL(ids));
+    entries = store->libraryEntries();
+    index.clear();
+    std::vector<std::string> text;
+    for (size_t i = 0; i < entries.size(); ++i) {
+      text.push_back(std::to_string(entries[i].id));
+      index[text.back()] = i;
+    }
+    std::vector<const char*> arr;
+    for (auto& t : text) arr.push_back(t.c_str());
+    arr.push_back(nullptr);
+    gtk_string_list_splice(ids, 0, old, arr.data());
+    showPage();
+  }
+
+  // Cheap refresh when the window regains focus (reading elsewhere changes progress and order).
+  // Same books in the same order: rebind only the rows that changed, which keeps the scroll position.
+  void refresh() {
+    auto fresh = store->libraryEntries();
+    bool sameOrder = fresh.size() == entries.size();
+    for (size_t i = 0; sameOrder && i < fresh.size(); ++i) sameOrder = fresh[i].id == entries[i].id;
+    if (!sameOrder) { reload(); return; }
+    for (size_t i = 0; i < fresh.size(); ++i) {
+      bool changed = fresh[i].started != entries[i].started || fresh[i].progress != entries[i].progress;
+      entries[i] = fresh[i];
+      if (changed) g_list_model_items_changed(G_LIST_MODEL(ids), static_cast<guint>(i), 1, 1);
+    }
+  }
+
+  void addFiles(const std::vector<std::string>& files) {
+    for (auto& f : files) queue.push_back(f);
+    startNext();
+  }
+
+  void startNext();
+  void finishBatch();
+  void askRemove(const std::string& id);
+};
+
+void importWorker(GTask* task, gpointer, gpointer data, GCancellable*) {
+  ImportJob* j = static_cast<ImportJob*>(data);
+  er::Store& store = *j->lib->store;  // path helpers only: immutable, safe off the main thread
+  j->hash = er::hashFile(j->src);
+  if (j->hash.empty()) {
+    j->error = "the file could not be read";
+    g_task_return_boolean(task, TRUE);
+    return;
+  }
+  std::string dest = store.bookFilePath(j->hash);
+  std::error_code ec;
+  if (!std::filesystem::exists(dest, ec)) {
+    std::string part = dest + ".part";
+    std::filesystem::copy_file(j->src, part, std::filesystem::copy_options::overwrite_existing, ec);
+    if (!ec) std::filesystem::rename(part, dest, ec);
+    if (ec) {
+      std::error_code ignore;
+      std::filesystem::remove(part, ignore);
+      j->error = "could not copy it into the library (" + ec.message() + ")";
+      g_task_return_boolean(task, TRUE);
+      return;
+    }
+    j->copied = true;
+  }
+  er::BookInfo info;
+  if (!er::Engine::readInfo(dest, kThumbW, kThumbH, info)) {
+    std::error_code ignore;
+    if (j->copied) std::filesystem::remove(dest, ignore);
+    j->error = "it is not a readable EPUB (it may be damaged or DRM-protected)";
+    g_task_return_boolean(task, TRUE);
+    return;
+  }
+  if (info.hasCover) writePng(info.cover, store.coverFilePath(j->hash));
+  j->title = tidy(info.title);
+  if (j->title.empty()) j->title = std::filesystem::path(j->src).stem().string();
+  j->author = tidy(info.author);
+  g_task_return_boolean(task, TRUE);
+}
+
+void importDone(GObject*, GAsyncResult*, gpointer data) {
+  ImportJob* j = static_cast<ImportJob*>(data);
+  std::shared_ptr<Library> lib = j->lib;
+  if (lib->closed) return;
+  std::string name = std::filesystem::path(j->src).filename().string();
+  Summary& s = lib->summary;
+  if (!j->error.empty()) {
+    s.failed.push_back(name + ": " + j->error);
+  } else if (lib->store->libraryEntryByHash(j->hash)) {
+    ++s.duplicates;
+    s.lastTitle = j->title;
+  } else if (lib->store->addLibraryEntry(j->hash, j->title, j->author)) {
+    ++s.added;
+    s.lastTitle = j->title;
+  } else {
+    std::error_code ignore;
+    if (j->copied) {
+      std::filesystem::remove(lib->store->bookFilePath(j->hash), ignore);
+      std::filesystem::remove(lib->store->coverFilePath(j->hash), ignore);
+    }
+    s.failed.push_back(name + ": the library database could not be updated");
+  }
+  lib->importing = false;
+  lib->startNext();
+}
+
+void Library::startNext() {
+  if (importing || closed) return;
+  if (queue.empty()) {
+    finishBatch();
+    return;
+  }
+  importing = true;
+  gtk_widget_set_visible(spinner, TRUE);
+  gtk_spinner_set_spinning(GTK_SPINNER(spinner), TRUE);
+  ImportJob* j = new ImportJob{shared_from_this(), queue.front(), "", "", "", "", false};
+  queue.pop_front();
+  GTask* t = g_task_new(nullptr, nullptr, importDone, j);
+  g_task_set_task_data(t, j, [](gpointer p) { delete static_cast<ImportJob*>(p); });
+  g_task_run_in_thread(t, importWorker);
+  g_object_unref(t);
+}
+
+void Library::finishBatch() {
+  gtk_spinner_set_spinning(GTK_SPINNER(spinner), FALSE);  // no animation frames while idle
+  gtk_widget_set_visible(spinner, FALSE);
+  Summary s = std::move(summary);
+  summary = Summary();
+  if (s.added + s.duplicates + static_cast<int>(s.failed.size()) == 0) return;
+  if (s.added) reload();
+  std::string msg;
+  int total = s.added + s.duplicates + static_cast<int>(s.failed.size());
+  if (total == 1) {
+    if (s.added) msg = "Added “" + s.lastTitle + "”";
+    else if (s.duplicates) msg = "“" + s.lastTitle + "” is already in your library";
+    else msg = "Could not add " + s.failed[0];
+  } else {
+    if (s.added) msg += "Added " + std::to_string(s.added) + (s.added == 1 ? " book" : " books");
+    if (s.duplicates) msg += std::string(msg.empty() ? "" : ", ") + std::to_string(s.duplicates) + " already in your library";
+    if (!s.failed.empty()) msg += std::string(msg.empty() ? "" : ", ") + std::to_string(s.failed.size()) + " could not be added (" + s.failed[0] + ")";
+  }
+  toast(msg);
+}
+
+// ---- removing ----
+struct RemoveData {
+  std::shared_ptr<Library> lib;
+  int64_t id;
+};
+
+void removeResponse(AdwAlertDialog*, const char* response, gpointer data) {
+  RemoveData* d = static_cast<RemoveData*>(data);
+  Library& lib = *d->lib;
+  if (lib.closed || std::string(response) != "remove") return;
+  const er::LibraryEntry* e = lib.find(std::to_string(d->id).c_str());
+  if (!e) return;
+  std::string title = e->title, path = e->path;
+  if (lib.store->removeLibraryEntry(d->id)) {
+    reader_window_close(path);
+    lib.reload();
+    lib.toast("Removed “" + title + "”");
+  } else {
+    lib.toast("Could not delete the copy of “" + title + "”. It is still in your library.");
+  }
+}
+
+void Library::askRemove(const std::string& id) {
+  const er::LibraryEntry* e = find(id.c_str());
+  if (!e) return;
+  std::string heading = "Remove “" + e->title + "”?";
+  AdwDialog* d = adw_alert_dialog_new(heading.c_str(),
+                                      "This deletes Pagewren’s copy of the book and your reading position. "
+                                      "The original file you added is not affected.");
+  adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "Cancel", "remove", "Remove", nullptr);
+  adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "remove", ADW_RESPONSE_DESTRUCTIVE);
+  adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(d), "cancel");
+  adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
+  auto* data = new RemoveData{shared_from_this(), e->id};
+  g_signal_connect_data(d, "response", G_CALLBACK(removeResponse), data,
+                        [](gpointer p, GClosure*) { delete static_cast<RemoveData*>(p); }, G_CONNECT_DEFAULT);
+  adw_dialog_present(d, window);
+}
+
+// ---- cards (one per visible grid cell, recycled) ----
+struct Card {
+  Library* lib = nullptr;
+  std::string id;  // entry id currently bound
+  GtkWidget *picture, *placeholder, *title, *author, *progress, *status, *menu;
+  bool hovering = false;
+  void syncMenu() {  // the "..." button shows on hover, while its menu is open, or when focused
+    bool show = hovering || gtk_menu_button_get_active(GTK_MENU_BUTTON(menu)) || gtk_widget_has_focus(menu);
+    gtk_widget_set_opacity(menu, show ? 1 : 0);
+  }
+};
+
+void cardRemoveClicked(GtkButton* b, gpointer data) {
+  Card* c = static_cast<Card*>(data);
+  GtkWidget* pop = gtk_widget_get_ancestor(GTK_WIDGET(b), GTK_TYPE_POPOVER);
+  if (pop) gtk_popover_popdown(GTK_POPOVER(pop));
+  c->lib->askRemove(c->id);
+}
+
+void cardContextMenu(GtkGesture*, gpointer data) {
+  gtk_menu_button_popup(GTK_MENU_BUTTON(static_cast<Card*>(data)->menu));
+}
+
+void factorySetup(GtkSignalListItemFactory*, GtkListItem* item, gpointer lib) {
+  Card* c = new Card;
+  c->lib = static_cast<Library*>(lib);
+
+  c->picture = gtk_picture_new();
+  gtk_picture_set_content_fit(GTK_PICTURE(c->picture), GTK_CONTENT_FIT_CONTAIN);
+  gtk_picture_set_can_shrink(GTK_PICTURE(c->picture), TRUE);
+  c->placeholder = gtk_label_new("");
+  gtk_label_set_wrap(GTK_LABEL(c->placeholder), TRUE);
+  gtk_label_set_wrap_mode(GTK_LABEL(c->placeholder), PANGO_WRAP_WORD_CHAR);
+  gtk_label_set_justify(GTK_LABEL(c->placeholder), GTK_JUSTIFY_CENTER);
+  gtk_label_set_lines(GTK_LABEL(c->placeholder), 6);
+  gtk_label_set_ellipsize(GTK_LABEL(c->placeholder), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars(GTK_LABEL(c->placeholder), 14);
+  gtk_widget_add_css_class(c->placeholder, "title-4");
+  gtk_widget_add_css_class(c->placeholder, "dim-label");
+  gtk_widget_set_margin_start(c->placeholder, 12);
+  gtk_widget_set_margin_end(c->placeholder, 12);
+
+  c->menu = gtk_menu_button_new();
+  gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(c->menu), "view-more-symbolic");
+  gtk_widget_add_css_class(c->menu, "circular");
+  gtk_widget_add_css_class(c->menu, "osd");
+  gtk_widget_set_halign(c->menu, GTK_ALIGN_END);
+  gtk_widget_set_valign(c->menu, GTK_ALIGN_START);
+  gtk_widget_set_margin_top(c->menu, 6);
+  gtk_widget_set_margin_end(c->menu, 6);
+  gtk_widget_set_tooltip_text(c->menu, "Book options");
+  GtkWidget* remove = gtk_button_new_with_label("Remove from Library…");
+  gtk_widget_add_css_class(remove, "flat");
+  g_signal_connect(remove, "clicked", G_CALLBACK(cardRemoveClicked), c);
+  GtkWidget* pop = gtk_popover_new();
+  gtk_popover_set_child(GTK_POPOVER(pop), remove);
+  gtk_menu_button_set_popover(GTK_MENU_BUTTON(c->menu), pop);
+  gtk_widget_set_opacity(c->menu, 0);
+  g_signal_connect_swapped(c->menu, "notify::active", G_CALLBACK(+[](gpointer d) { static_cast<Card*>(d)->syncMenu(); }), c);
+  GtkEventController* focus = gtk_event_controller_focus_new();
+  g_signal_connect_swapped(focus, "enter", G_CALLBACK(+[](gpointer d) { static_cast<Card*>(d)->syncMenu(); }), c);
+  g_signal_connect_swapped(focus, "leave", G_CALLBACK(+[](gpointer d) { static_cast<Card*>(d)->syncMenu(); }), c);
+  gtk_widget_add_controller(c->menu, focus);
+
+  // Every cover gets exactly the same height, whatever the image's own shape, so rows line up:
+  // a scrolled window that never scrolls reports only its requested size, not the picture's own.
+  GtkWidget* fixed = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(fixed), GTK_POLICY_NEVER, GTK_POLICY_NEVER);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(fixed), c->picture);
+  gtk_widget_set_size_request(fixed, kCoverW, kCoverH);
+  gtk_widget_set_can_target(fixed, FALSE);  // so wheel and touch scrolling reach the grid
+  GtkWidget* overlay = gtk_overlay_new();
+  gtk_overlay_set_child(GTK_OVERLAY(overlay), fixed);
+  gtk_overlay_add_overlay(GTK_OVERLAY(overlay), c->placeholder);
+  gtk_overlay_add_overlay(GTK_OVERLAY(overlay), c->menu);
+  gtk_widget_add_css_class(overlay, "card");
+  gtk_widget_set_overflow(overlay, GTK_OVERFLOW_HIDDEN);
+
+  c->title = gtk_label_new("");
+  gtk_label_set_xalign(GTK_LABEL(c->title), 0);
+  gtk_label_set_wrap(GTK_LABEL(c->title), TRUE);
+  gtk_label_set_wrap_mode(GTK_LABEL(c->title), PANGO_WRAP_WORD_CHAR);
+  gtk_label_set_lines(GTK_LABEL(c->title), 2);
+  gtk_label_set_ellipsize(GTK_LABEL(c->title), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars(GTK_LABEL(c->title), 18);
+  gtk_widget_add_css_class(c->title, "heading");
+  c->author = gtk_label_new("");
+  gtk_label_set_xalign(GTK_LABEL(c->author), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(c->author), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars(GTK_LABEL(c->author), 18);
+  gtk_widget_add_css_class(c->author, "dim-label");
+  gtk_widget_add_css_class(c->author, "caption");
+  c->progress = gtk_progress_bar_new();
+  c->status = gtk_label_new("");
+  gtk_label_set_xalign(GTK_LABEL(c->status), 0);
+  gtk_widget_add_css_class(c->status, "dim-label");
+  gtk_widget_add_css_class(c->status, "caption");
+  gtk_widget_add_css_class(c->status, "numeric");
+
+  GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+  gtk_widget_set_size_request(box, kCoverW, -1);
+  gtk_widget_set_margin_top(box, 10);
+  gtk_widget_set_margin_bottom(box, 10);
+  gtk_widget_set_margin_start(box, 10);
+  gtk_widget_set_margin_end(box, 10);
+  gtk_box_append(GTK_BOX(box), overlay);
+  gtk_box_append(GTK_BOX(box), c->title);
+  gtk_box_append(GTK_BOX(box), c->author);
+  gtk_box_append(GTK_BOX(box), c->progress);
+  gtk_box_append(GTK_BOX(box), c->status);
+
+  GtkEventController* motion = gtk_event_controller_motion_new();
+  g_signal_connect_swapped(motion, "enter", G_CALLBACK(+[](gpointer d) { Card* k = static_cast<Card*>(d); k->hovering = true; k->syncMenu(); }), c);
+  g_signal_connect_swapped(motion, "leave", G_CALLBACK(+[](gpointer d) { Card* k = static_cast<Card*>(d); k->hovering = false; k->syncMenu(); }), c);
+  gtk_widget_add_controller(box, motion);
+
+  // Right-click or long-press opens the same menu as the "..." button.
+  GtkGesture* right = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(right), GDK_BUTTON_SECONDARY);
+  g_signal_connect(right, "pressed", G_CALLBACK(+[](GtkGestureClick* g, int, double, double, gpointer d) { cardContextMenu(GTK_GESTURE(g), d); }), c);
+  gtk_widget_add_controller(box, GTK_EVENT_CONTROLLER(right));
+  GtkGesture* hold = gtk_gesture_long_press_new();
+  gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(hold), TRUE);
+  g_signal_connect(hold, "pressed", G_CALLBACK(+[](GtkGestureLongPress* g, double, double, gpointer d) { cardContextMenu(GTK_GESTURE(g), d); }), c);
+  gtk_widget_add_controller(box, GTK_EVENT_CONTROLLER(hold));
+
+  g_object_set_data_full(G_OBJECT(box), "card", c, [](gpointer p) { delete static_cast<Card*>(p); });
+  gtk_list_item_set_child(item, box);
+}
+
+Card* cardOf(GtkListItem* item) { return static_cast<Card*>(g_object_get_data(G_OBJECT(gtk_list_item_get_child(item)), "card")); }
+
+void factoryBind(GtkSignalListItemFactory*, GtkListItem* item, gpointer) {
+  Card* c = cardOf(item);
+  const char* id = gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item)));
+  const er::LibraryEntry* e = c->lib->find(id);
+  if (!e) return;
+  c->id = id;
+  GdkTexture* tex = gdk_texture_new_from_filename(e->coverPath.c_str(), nullptr);  // null: no cover
+  gtk_picture_set_paintable(GTK_PICTURE(c->picture), tex ? GDK_PAINTABLE(tex) : nullptr);
+  if (tex) g_object_unref(tex);
+  gtk_widget_set_visible(c->placeholder, tex == nullptr);
+  gtk_label_set_text(GTK_LABEL(c->placeholder), e->title.c_str());
+  gtk_label_set_text(GTK_LABEL(c->title), e->title.c_str());
+  gtk_label_set_text(GTK_LABEL(c->author), e->author.c_str());
+  gtk_widget_set_visible(c->author, !e->author.empty());
+  std::string tip = e->author.empty() ? e->title : e->title + "\n" + e->author;
+  gtk_widget_set_tooltip_text(gtk_list_item_get_child(item), tip.c_str());
+  int pct = static_cast<int>(e->progress * 100 + 0.5);
+  gtk_widget_set_visible(c->progress, e->started && pct < 100);
+  gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(c->progress), e->progress);
+  if (!e->started) gtk_label_set_text(GTK_LABEL(c->status), "New");
+  else if (e->progress >= 0.995) gtk_label_set_text(GTK_LABEL(c->status), "Finished");
+  else gtk_label_set_text(GTK_LABEL(c->status), (std::to_string(pct) + "% read").c_str());
+}
+
+// Release the decoded cover as soon as the card scrolls out of view.
+void factoryUnbind(GtkSignalListItemFactory*, GtkListItem* item, gpointer) {
+  Card* c = cardOf(item);
+  gtk_picture_set_paintable(GTK_PICTURE(c->picture), nullptr);
+  c->id.clear();
+  c->hovering = false;
+  c->syncMenu();
+}
+
+// ---- window actions ----
+void gridActivated(GtkGridView*, guint pos, gpointer data) {
+  Library* lib = static_cast<Library*>(data);
+  GtkStringObject* o = GTK_STRING_OBJECT(g_list_model_get_item(G_LIST_MODEL(lib->ids), pos));
+  if (!o) return;
+  const er::LibraryEntry* e = lib->find(gtk_string_object_get_string(o));
+  if (e) {
+    if (std::filesystem::exists(e->path)) reader_window_open(lib->app, e->path, lib->store);
+    else lib->toast("The file for “" + e->title + "” is missing. Remove it from the library and add it again.");
+  }
+  g_object_unref(o);
+}
+
+void filesChosen(GObject* src, GAsyncResult* res, gpointer data) {
+  auto* sp = static_cast<std::shared_ptr<Library>*>(data);
+  GListModel* files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(src), res, nullptr);  // null: cancelled
+  if (files && !(*sp)->closed) {
+    std::vector<std::string> paths;
+    for (guint i = 0; i < g_list_model_get_n_items(files); ++i) {
+      GFile* f = G_FILE(g_list_model_get_item(files, i));
+      char* p = g_file_get_path(f);
+      if (p) paths.push_back(p);
+      g_free(p);
+      g_object_unref(f);
+    }
+    (*sp)->addFiles(paths);
+  }
+  if (files) g_object_unref(files);
+  delete sp;
+}
+
+void chooseFiles(Library* lib) {
+  GtkFileDialog* dlg = gtk_file_dialog_new();
+  gtk_file_dialog_set_title(dlg, "Add Books");
+  GtkFileFilter* filter = gtk_file_filter_new();
+  gtk_file_filter_set_name(filter, "EPUB books");
+  gtk_file_filter_add_pattern(filter, "*.epub");
+  gtk_file_filter_add_mime_type(filter, "application/epub+zip");
+  GListStore* filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+  g_list_store_append(filters, filter);
+  gtk_file_dialog_set_filters(dlg, G_LIST_MODEL(filters));
+  gtk_file_dialog_set_default_filter(dlg, filter);
+  g_object_unref(filter);
+  g_object_unref(filters);
+  gtk_file_dialog_open_multiple(dlg, GTK_WINDOW(lib->window), nullptr, filesChosen,
+                                new std::shared_ptr<Library>(lib->shared_from_this()));
+  g_object_unref(dlg);
+}
+
+gboolean dropped(GtkDropTarget*, const GValue* value, double, double, gpointer data) {
+  Library* lib = static_cast<Library*>(data);
+  if (!G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST)) return FALSE;
+  std::vector<std::string> paths;
+  for (GSList* l = gdk_file_list_get_files(static_cast<GdkFileList*>(g_value_get_boxed(value))); l; l = l->next) {
+    char* p = g_file_get_path(G_FILE(l->data));
+    if (p) paths.push_back(p);
+    g_free(p);
+  }
+  if (paths.empty()) return FALSE;
+  lib->addFiles(paths);
+  return TRUE;
+}
+
+gboolean libraryKey(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, gpointer data) {
+  Library* lib = static_cast<Library*>(data);
+  if ((mods & GDK_CONTROL_MASK) && (key == GDK_KEY_o || key == GDK_KEY_O)) {
+    chooseFiles(lib);
+    return TRUE;
+  }
+  if (key == GDK_KEY_Delete || key == GDK_KEY_KP_Delete) {
+    guint pos = gtk_single_selection_get_selected(lib->selection);
+    if (pos == GTK_INVALID_LIST_POSITION) return FALSE;
+    GtkStringObject* o = GTK_STRING_OBJECT(g_list_model_get_item(G_LIST_MODEL(lib->ids), pos));
+    if (o) {
+      lib->askRemove(gtk_string_object_get_string(o));
+      g_object_unref(o);
+    }
+    return TRUE;
+  }
+  return FALSE;
+}
+
+GtkWidget* addButtonPage(Library* lib) {
+  GtkWidget* page = adw_status_page_new();
+  adw_status_page_set_icon_name(ADW_STATUS_PAGE(page), "folder-documents-symbolic");
+  adw_status_page_set_title(ADW_STATUS_PAGE(page), "Your library is empty");
+  adw_status_page_set_description(ADW_STATUS_PAGE(page), "Add EPUB books to start reading. You can also drop files here.");
+  GtkWidget* b = gtk_button_new_with_label("Add Books…");
+  gtk_widget_add_css_class(b, "suggested-action");
+  gtk_widget_add_css_class(b, "pill");
+  gtk_widget_set_halign(b, GTK_ALIGN_CENTER);
+  g_signal_connect_swapped(b, "clicked", G_CALLBACK(+[](gpointer d) { chooseFiles(static_cast<Library*>(d)); }), lib);
+  adw_status_page_set_child(ADW_STATUS_PAGE(page), b);
+  return page;
+}
+
+void windowDestroyed(GtkWidget*, gpointer data) {
+  static_cast<Library*>(data)->closed = true;
+  g_window = nullptr;
+}
+
+}  // namespace
+
+void library_window_show(GtkApplication* app, er::Store* store) {
+  if (g_window) {
+    gtk_window_present(GTK_WINDOW(g_window));
+    return;
+  }
+  auto lib = std::make_shared<Library>();
+  lib->app = app;
+  lib->store = store;
+  lib->window = adw_application_window_new(app);
+  gtk_window_set_default_size(GTK_WINDOW(lib->window), 960, 720);
+  gtk_window_set_title(GTK_WINDOW(lib->window), "Pagewren");
+
+  // Model and grid.
+  lib->ids = gtk_string_list_new(nullptr);
+  lib->selection = gtk_single_selection_new(G_LIST_MODEL(g_object_ref(lib->ids)));
+  gtk_single_selection_set_autoselect(lib->selection, FALSE);
+  gtk_single_selection_set_can_unselect(lib->selection, TRUE);
+  GtkListItemFactory* factory = gtk_signal_list_item_factory_new();
+  g_signal_connect(factory, "setup", G_CALLBACK(factorySetup), lib.get());
+  g_signal_connect(factory, "bind", G_CALLBACK(factoryBind), lib.get());
+  g_signal_connect(factory, "unbind", G_CALLBACK(factoryUnbind), lib.get());
+  lib->grid = gtk_grid_view_new(GTK_SELECTION_MODEL(lib->selection), factory);
+  gtk_grid_view_set_min_columns(GTK_GRID_VIEW(lib->grid), 2);
+  gtk_grid_view_set_max_columns(GTK_GRID_VIEW(lib->grid), 12);
+  gtk_grid_view_set_single_click_activate(GTK_GRID_VIEW(lib->grid), TRUE);
+  g_signal_connect(lib->grid, "activate", G_CALLBACK(gridActivated), lib.get());
+  GtkWidget* scroller = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), lib->grid);
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+
+  lib->stack = gtk_stack_new();
+  gtk_stack_add_named(GTK_STACK(lib->stack), addButtonPage(lib.get()), "empty");
+  gtk_stack_add_named(GTK_STACK(lib->stack), scroller, "grid");
+
+  // Header: add button and an import spinner that exists only while importing.
+  GtkWidget* header = adw_header_bar_new();
+  adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), adw_window_title_new("Library", ""));
+  GtkWidget* add = gtk_button_new_from_icon_name("list-add-symbolic");
+  gtk_widget_set_tooltip_text(add, "Add Books (Ctrl+O)");
+  g_signal_connect_swapped(add, "clicked", G_CALLBACK(+[](gpointer d) { chooseFiles(static_cast<Library*>(d)); }), lib.get());
+  adw_header_bar_pack_start(ADW_HEADER_BAR(header), add);
+  lib->spinner = gtk_spinner_new();
+  gtk_widget_set_visible(lib->spinner, FALSE);
+  gtk_widget_set_tooltip_text(lib->spinner, "Adding books…");
+  adw_header_bar_pack_end(ADW_HEADER_BAR(header), lib->spinner);
+
+  lib->toasts = adw_toast_overlay_new();
+  adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(lib->toasts), lib->stack);
+  GtkWidget* view = adw_toolbar_view_new();
+  adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
+  adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), lib->toasts);
+  adw_application_window_set_content(ADW_APPLICATION_WINDOW(lib->window), view);
+
+  GtkDropTarget* drop = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY);
+  g_signal_connect(drop, "drop", G_CALLBACK(dropped), lib.get());
+  gtk_widget_add_controller(lib->toasts, GTK_EVENT_CONTROLLER(drop));
+
+  GtkEventController* keys = gtk_event_controller_key_new();
+  g_signal_connect(keys, "key-pressed", G_CALLBACK(libraryKey), lib.get());
+  gtk_widget_add_controller(lib->window, keys);
+
+  // Progress changes while the user reads in another window: refresh when this one regains focus.
+  g_signal_connect_swapped(lib->window, "notify::is-active", G_CALLBACK(+[](gpointer d) {
+    Library* l = static_cast<Library*>(d);
+    if (!l->closed && gtk_window_is_active(GTK_WINDOW(l->window))) l->refresh();
+  }), lib.get());
+
+  g_object_set_data_full(G_OBJECT(lib->window), "library", new std::shared_ptr<Library>(lib),
+                         [](gpointer p) { delete static_cast<std::shared_ptr<Library>*>(p); });
+  g_signal_connect(lib->window, "destroy", G_CALLBACK(windowDestroyed), lib.get());
+
+  lib->reload();
+  g_window = lib->window;
+  gtk_window_present(GTK_WINDOW(lib->window));
+  if (!lib->entries.empty()) gtk_widget_grab_focus(lib->grid);
+}
