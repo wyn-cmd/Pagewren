@@ -4,3 +4,7 @@ pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 add_executable(er-dump dump.cpp)
 target_link_libraries(er-dump PRIVATE er_engine PkgConfig::CAIRO)
 target_compile_options(er-dump PRIVATE -Wall -Wextra)
+
+add_executable(er-check check.cpp)
+target_link_libraries(er-check PRIVATE er_engine)
+target_compile_options(er-check PRIVATE -Wall -Wextra)

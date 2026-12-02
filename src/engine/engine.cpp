@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <mutex>
 #include <set>
 #include <sstream>
 
@@ -58,6 +59,13 @@ int registerFamily(const std::string& family) {
   return added;
 }
 
+// crengine's font manager and caches are process-global and not thread-safe.
+std::recursive_mutex& crMutex() {
+  static std::recursive_mutex m;
+  return m;
+}
+#define ER_LOCK std::lock_guard<std::recursive_mutex> er_lock(crMutex())
+
 std::string readFile(const std::string& path) {
   std::ifstream in(path, std::ios::binary);
   std::ostringstream ss;
@@ -71,7 +79,7 @@ std::string toUtf8(const lString32& s) { return UnicodeToUtf8(s).c_str(); }
 
 struct Engine::Impl {
   std::unique_ptr<LVDocView> view;
-  int w = 0, h = 0;
+  int w = 0, h = 0, fontPx = 0, marginPx = 0;
   bool stale = true;  // layout out of date (new document or new viewport)
   void ensureLayout() {
     if (view && stale) { view->Render(); stale = false; }
@@ -82,6 +90,7 @@ Engine::Engine() : impl_(new Impl) {}
 Engine::~Engine() = default;
 
 bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s) {
+  ER_LOCK;
   if (!globals().ok) return false;
   if (registerFamily(s.fontFamily) == 0 && registerFamily("serif") == 0) {
     std::fprintf(stderr, "engine: no usable font found\n");
@@ -103,12 +112,16 @@ bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s
   impl_->view = std::move(view);
   impl_->w = w;
   impl_->h = h;
+  impl_->fontPx = s.fontSizePx;
+  impl_->marginPx = s.marginPx;
+  impl_->stale = true;
   return true;
 }
 
 bool Engine::isOpen() const { return impl_->view != nullptr; }
 
 void Engine::resize(int w, int h) {
+  ER_LOCK;
   if (!impl_->view || (w == impl_->w && h == impl_->h)) return;
   impl_->w = w;
   impl_->h = h;
@@ -116,16 +129,38 @@ void Engine::resize(int w, int h) {
   impl_->view->Resize(w, h);
 }
 
+void Engine::apply(int w, int h, int fontSizePx, int marginPx) {
+  ER_LOCK;
+  Impl& I = *impl_;
+  if (!I.view) return;
+  if (w == I.w && h == I.h && fontSizePx == I.fontPx && marginPx == I.marginPx) return;
+  ldomXPointer here;
+  if (!I.stale) here = I.view->getBookmark();  // a stale layout has no meaningful position yet
+  if (fontSizePx != I.fontPx) I.view->setFontSize(fontSizePx);
+  if (marginPx != I.marginPx) I.view->setPageMargins(lvRect(marginPx, marginPx, marginPx, marginPx));
+  if (w != I.w || h != I.h) I.view->Resize(w, h);
+  I.w = w;
+  I.h = h;
+  I.fontPx = fontSizePx;
+  I.marginPx = marginPx;
+  I.stale = true;
+  I.ensureLayout();
+  if (!here.isNull()) I.view->goToBookmark(here);
+}
+
 int Engine::pageCount() {
+  ER_LOCK;
   impl_->ensureLayout();
   return impl_->view ? impl_->view->getPageCount() : 0;
 }
 int Engine::currentPage() {
+  ER_LOCK;
   impl_->ensureLayout();
   return impl_->view ? impl_->view->getCurPage() : 0;
 }
 
 bool Engine::nextPage() {
+  ER_LOCK;
   if (!impl_->view) return false;
   impl_->ensureLayout();
   int before = impl_->view->getCurPage();
@@ -134,6 +169,7 @@ bool Engine::nextPage() {
 }
 
 bool Engine::prevPage() {
+  ER_LOCK;
   if (!impl_->view) return false;
   impl_->ensureLayout();
   int before = impl_->view->getCurPage();
@@ -142,6 +178,7 @@ bool Engine::prevPage() {
 }
 
 void Engine::render(PageImage& out) {
+  ER_LOCK;
   if (!impl_->view) return;
   impl_->ensureLayout();
   LVColorDrawBuf buf(impl_->w, impl_->h, 32);
@@ -154,7 +191,58 @@ void Engine::render(PageImage& out) {
     std::copy_n(buf.GetScanLine(y), out.stride, out.pixels.data() + static_cast<size_t>(y) * out.stride);
 }
 
-std::string Engine::title() const { return impl_->view ? toUtf8(impl_->view->getTitle()) : ""; }
-std::string Engine::author() const { return impl_->view ? toUtf8(impl_->view->getAuthors()) : ""; }
+std::string Engine::position() {
+  ER_LOCK;
+  if (!impl_->view) return "";
+  impl_->ensureLayout();
+  ldomXPointer p = impl_->view->getBookmark();
+  return p.isNull() ? "" : toUtf8(p.toString());
+}
+
+bool Engine::goToPosition(const std::string& position) {
+  ER_LOCK;
+  if (!impl_->view || position.empty()) return false;
+  impl_->ensureLayout();
+  ldomXPointer p = impl_->view->getDocument()->createXPointer(Utf8ToUnicode(lString8(position.c_str())));
+  if (p.isNull()) return false;
+  impl_->view->goToBookmark(p);
+  return true;
+}
+
+void Engine::goToPage(int page) {
+  ER_LOCK;
+  if (!impl_->view) return;
+  impl_->ensureLayout();
+  int last = impl_->view->getPageCount() - 1;
+  impl_->view->goToPage(std::max(0, std::min(page, last)));
+}
+
+std::vector<TocEntry> Engine::toc() {
+  ER_LOCK;
+  std::vector<TocEntry> out;
+  if (!impl_->view) return out;
+  impl_->ensureLayout();
+  LVPtrVector<LVTocItem, false> items;
+  impl_->view->getFlatToc(items);
+  for (int i = 0; i < items.length(); ++i) {
+    LVTocItem* it = items[i];
+    TocEntry e;
+    e.title = toUtf8(it->getName());
+    e.level = std::max(0, it->getLevel() - 1);  // crengine: 0 is the root, 1 is top level
+    e.page = it->getPage();
+    e.position = toUtf8(it->getPath());
+    out.push_back(std::move(e));
+  }
+  return out;
+}
+
+std::string Engine::title() const {
+  ER_LOCK;
+  return impl_->view ? toUtf8(impl_->view->getTitle()) : "";
+}
+std::string Engine::author() const {
+  ER_LOCK;
+  return impl_->view ? toUtf8(impl_->view->getAuthors()) : "";
+}
 
 }  // namespace er
