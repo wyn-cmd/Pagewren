@@ -79,9 +79,11 @@ Pagewren does not use them for EPUB.
 ## Continuous integration
 
 `.github/workflows/rpm.yml` builds the RPM in a Fedora 45 container and
-`.github/workflows/deb.yml` builds the DEB on Ubuntu 24.04. Both run on a
-`v*` tag and can be started manually from the Actions tab; on a tag they
-attach the package to the matching GitHub release. They also check that the
+`.github/workflows/deb.yml` builds the DEB on Debian trixie (Ubuntu 24.04 has
+libunibreak 5.1, below crengine's 6.0 requirement). Both run on a `v*` tag and
+can be started manually from the Actions tab; on a tag they attach the package
+to the matching GitHub release. A manual run can pass the `tag` input (for
+example `v0.5.0`) to attach to an existing release. Both also check that the
 tag (without the leading `v`) equals the project version in `CMakeLists.txt`.
 
 ## Verification without installing
