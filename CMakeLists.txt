@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "build type")
 endif()
-project(pagewren VERSION 0.5.0 LANGUAGES C CXX)
+project(pagewren VERSION 0.6.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 
@@ -10,6 +10,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# WordNet as a StarDict dictionary for the Define action (optional). Point this at the "dict" folder of an
+# unpacked WordNet 3.0; see data/wordnet/README.md. Without it nothing is built or installed.
+set(PAGEWREN_WORDNET_DIR "" CACHE PATH "WordNet 3.0 dict directory; if set, a StarDict WordNet is built and installed")
 
 # crengine (static, EPUB only). Its CMake expects to be the top-level project,
 # so point its module path at its own cmake/ directory first.
@@ -59,6 +63,26 @@ install(FILES data/io.github.wyn-cmd.Pagewren.metainfo.xml
         DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(FILES data/icons/hicolor/scalable/apps/io.github.wyn-cmd.Pagewren.svg
         DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+if(PAGEWREN_WORDNET_DIR)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  set(_wn_out ${CMAKE_CURRENT_BINARY_DIR}/wordnet)
+  set(_wn_files ${_wn_out}/wordnet.ifo ${_wn_out}/wordnet.idx ${_wn_out}/wordnet.dict.dz ${_wn_out}/wordnet.syn)
+  add_custom_command(
+    OUTPUT ${_wn_files}
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/data/wordnet/make-stardict.py
+            ${PAGEWREN_WORDNET_DIR} ${_wn_out}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/data/wordnet/make-stardict.py ${PAGEWREN_WORDNET_DIR}/data.noun
+    COMMENT "Building the WordNet StarDict dictionary")
+  add_custom_target(wordnet ALL DEPENDS ${_wn_files})
+  install(FILES ${_wn_files} data/wordnet/LICENSE
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/pagewren/dictionaries/wordnet)
+endif()
+
+# PNG fallbacks for environments that do not read scalable icons.
+foreach(_px 128 256)
+  install(FILES data/icons/hicolor/${_px}x${_px}/apps/io.github.wyn-cmd.Pagewren.png
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${_px}x${_px}/apps)
+endforeach()
 
 # crengine reads this stylesheet at runtime; it is data, not a build artifact.
 install(FILES third_party/crengine/cr3gui/data/epub.css

@@ -94,6 +94,15 @@ std::string styleSheetFor(const std::string& base, const EngineSettings& s, cons
   std::string css = base;
   if (s.justify) css += "\nbody, p, div { text-align: justify; }\n";
   if (s.forceFont && !face.empty()) css += "\nbody, body * { font-family: \"" + face + "\" !important; }\n";
+  // A book that paints its own page (Project Gutenberg sets body { background-color: white; color: black })
+  // would defeat a dark or sepia theme. For any non-white page colour the theme wins: element backgrounds are
+  // cleared and text takes the theme colour. A white page keeps the book's own styling.
+  if ((s.backgroundColor & 0xFFFFFF) != 0xFFFFFF) {
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "\nbody, body * { background-color: transparent !important; color: #%06X !important; }\n",
+                  unsigned(s.textColor & 0xFFFFFF));
+    css += buf;
+  }
   return css;
 }
 
@@ -125,7 +134,8 @@ bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s
     }
   }
   auto view = std::make_unique<LVDocView>(32, true);
-  view->setViewMode(DVM_PAGES, 1);
+  view->setViewMode(DVM_PAGES, s.spread ? 2 : 1);
+  view->setVisiblePageCount(s.spread ? 2 : 1, false);  // false: crengine's own "is the window wide enough" check is the UI's job
   view->setPageHeaderInfo(0);  // no header/status line: the UI owns all chrome
   view->setPageMargins(lvRect(s.marginPx, s.marginPx, s.marginPx, s.marginPx));
   view->setDefaultFontFace(lString8(face.c_str()));
@@ -167,7 +177,8 @@ void Engine::apply(int w, int h, const EngineSettings& s) {
   const EngineSettings& c = I.cur;
   bool same = w == I.w && h == I.h && s.fontFamily == c.fontFamily && s.fontSizePx == c.fontSizePx &&
               s.marginPx == c.marginPx && s.textColor == c.textColor && s.backgroundColor == c.backgroundColor &&
-              s.lineSpacingPct == c.lineSpacingPct && s.justify == c.justify && s.forceFont == c.forceFont;
+              s.lineSpacingPct == c.lineSpacingPct && s.justify == c.justify && s.forceFont == c.forceFont &&
+              s.spread == c.spread;
   if (same) return;
   ldomXPointer here;
   if (!I.stale) here = I.view->getBookmark();  // a stale layout has no meaningful position yet
@@ -181,10 +192,12 @@ void Engine::apply(int w, int h, const EngineSettings& s) {
       stored.fontFamily = c.fontFamily;  // not installed: keep the current font
     }
   }
+  if (s.spread != c.spread) I.view->setVisiblePageCount(s.spread ? 2 : 1, false);
   if (s.fontSizePx != c.fontSizePx) I.view->setFontSize(s.fontSizePx);
   if (s.marginPx != c.marginPx) I.view->setPageMargins(lvRect(s.marginPx, s.marginPx, s.marginPx, s.marginPx));
   if (s.lineSpacingPct != c.lineSpacingPct) I.view->setDefaultInterlineSpace(s.lineSpacingPct);
-  if (s.justify != c.justify || s.forceFont != c.forceFont || s.fontFamily != c.fontFamily)
+  if (s.justify != c.justify || s.forceFont != c.forceFont || s.fontFamily != c.fontFamily ||
+      s.textColor != c.textColor || s.backgroundColor != c.backgroundColor)
     I.view->setStyleSheet(lString8(styleSheetFor(I.baseCss, stored, I.face).c_str()));
   if (s.textColor != c.textColor) I.view->setTextColor(s.textColor);
   if (s.backgroundColor != c.backgroundColor) I.view->setBackgroundColor(s.backgroundColor);
@@ -299,6 +312,101 @@ std::string Engine::pageSnippet(int maxChars) {
   if (out.length() >= maxChars) s += "…";
   return s;
 }
+
+namespace {
+
+// Collapses runs of whitespace (including line breaks the range text keeps) to single spaces.
+std::string tidyText(const lString32& text) {
+  lString32 out;
+  bool space = true;
+  for (int i = 0; i < text.length(); ++i) {
+    lChar32 c = text[i];
+    bool ws = c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 0x00A0;
+    if (ws) {
+      if (!space) out << lChar32(' ');
+      space = true;
+    } else {
+      out << c;
+      space = false;
+    }
+  }
+  std::string s = toUtf8(out);
+  while (!s.empty() && s.back() == ' ') s.pop_back();
+  return s;
+}
+
+bool fillRange(ldomXRange& r, er::TextRange& out) {
+  if (r.isNull()) return false;
+  out.start = toUtf8(r.getStart().toString());
+  out.end = toUtf8(r.getEnd().toString());
+  out.text = tidyText(r.getRangeText());
+  return !out.start.empty() && !out.end.empty() && !out.text.empty();
+}
+
+}  // namespace
+
+namespace {
+
+// The word under a window point. A strict lookup needs the point to be on text; a lenient one also accepts
+// margins and gaps (the nearest text). A drag end wants the lenient one; where that lands on something that
+// is not text (a picture), the strict one is tried before giving up.
+bool wordRangeAt(LVDocView* view, int x, int y, bool lenientFirst, ldomXRange& word) {
+  for (int pass = 0; pass < 2; ++pass) {
+    bool strict = lenientFirst ? pass == 1 : pass == 0;
+    ldomXPointer p = view->getNodeByPoint(lvPoint(x, y), strict, true);
+    if (!p.isNull() && ldomXRange::getWordRange(word, p)) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+bool Engine::wordAt(int x, int y, TextRange& out) {
+  ER_LOCK;
+  if (!impl_->view) return false;
+  impl_->ensureLayout();
+  ldomXPointer p = impl_->view->getNodeByPoint(lvPoint(x, y), true, true);
+  if (p.isNull()) return false;
+  ldomXRange word;
+  if (!ldomXRange::getWordRange(word, p)) return false;
+  return fillRange(word, out);
+}
+
+bool Engine::selectBetween(int x1, int y1, int x2, int y2, TextRange& out) {
+  ER_LOCK;
+  if (!impl_->view) return false;
+  impl_->ensureLayout();
+  ldomXRange wa, wb;
+  if (!wordRangeAt(impl_->view.get(), x1, y1, true, wa) || !wordRangeAt(impl_->view.get(), x2, y2, true, wb)) return false;
+  // Whole words at both ends, whichever order the points came in.
+  ldomXRange r(wa.getStart(), wb.getEnd());
+  if (r.isNull()) r = ldomXRange(wb.getStart(), wa.getEnd());
+  return fillRange(r, out);
+}
+
+std::vector<Rect> Engine::rangeRects(const std::string& start, const std::string& end) {
+  ER_LOCK;
+  std::vector<Rect> out;
+  if (!impl_->view || start.empty() || end.empty()) return out;
+  impl_->ensureLayout();
+  ldomDocument* doc = impl_->view->getDocument();
+  ldomXPointer a = doc->createXPointer(Utf8ToUnicode(lString8(start.c_str())));
+  ldomXPointer b = doc->createXPointer(Utf8ToUnicode(lString8(end.c_str())));
+  if (a.isNull() || b.isNull()) return out;
+  ldomXRange r(a, b);
+  if (r.isNull()) return out;
+  LVArray<lvRect> rects;
+  r.getSegmentRects(rects);
+  for (int i = 0; i < rects.length(); ++i) {
+    lvPoint tl(rects[i].left, rects[i].top), br(rects[i].right, rects[i].bottom);
+    if (!impl_->view->docToWindowPoint(tl) || !impl_->view->docToWindowPoint(br, true)) continue;  // not on this page
+    if (br.x <= tl.x || br.y <= tl.y) continue;
+    out.push_back({tl.x, tl.y, br.x - tl.x, br.y - tl.y});
+  }
+  return out;
+}
+
+int Engine::pageOfRange(const std::string& start, const std::string&) { return pageOfPosition(start); }
 
 std::vector<TocEntry> Engine::toc() {
   ER_LOCK;

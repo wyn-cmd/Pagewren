@@ -47,6 +47,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.6.0" date="2026-12-02">
+      <description>
+        <p>Release 0.6.0: two-page spread, highlights and notes, and dictionary lookup with StarDict and WordNet.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-02">
       <description>
         <p>Release 0.5.0: library, reader, themes, animated page turns, bookmarks, and RPM/DEB packaging.</p>

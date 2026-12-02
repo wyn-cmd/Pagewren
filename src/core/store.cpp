@@ -12,7 +12,7 @@
 namespace er {
 namespace {
 
-constexpr int kSchemaVersion = 3;
+constexpr int kSchemaVersion = 4;
 
 struct Stmt {
   Stmt(sqlite3* db, const char* sql) { ok = sqlite3_prepare_v2(db, sql, -1, &s, nullptr) == SQLITE_OK; }
@@ -141,6 +141,26 @@ std::unique_ptr<Store> Store::open(const std::string& path) {
       return nullptr;
     }
   }
+  if (version < 4) {
+    if (!impl->exec(
+            "BEGIN;"
+            "CREATE TABLE IF NOT EXISTS highlights("
+            " id INTEGER PRIMARY KEY,"
+            " book TEXT NOT NULL,"
+            " start TEXT NOT NULL,"
+            " end TEXT NOT NULL,"
+            " text TEXT NOT NULL,"
+            " note TEXT NOT NULL DEFAULT '',"
+            " chapter TEXT NOT NULL DEFAULT '',"
+            " color INTEGER NOT NULL DEFAULT 0,"
+            " created INTEGER NOT NULL);"
+            "CREATE INDEX IF NOT EXISTS highlights_book ON highlights(book);"
+            "PRAGMA user_version=4;"
+            "COMMIT;")) {
+      impl->exec("ROLLBACK");
+      return nullptr;
+    }
+  }
   // Canonical, so paths built here match the canonical keys the reader saves reading state under.
   std::filesystem::path dir = std::filesystem::path(path).parent_path();
   if (dir.empty()) dir = ".";
@@ -226,6 +246,68 @@ std::optional<int64_t> Store::addBookmark(const std::string& bookPath, const std
   return sqlite3_last_insert_rowid(impl_->db);
 }
 
+std::vector<Highlight> Store::highlights(const std::string& bookPath) {
+  std::vector<Highlight> out;
+  Stmt q(impl_->db, "SELECT id, start, end, text, note, chapter, color, created FROM highlights WHERE book=?1 ORDER BY created, id");
+  if (!q.ok) return out;
+  q.text(1, bookPath);
+  auto col = [&](int i) {
+    const unsigned char* p = sqlite3_column_text(q.s, i);
+    return std::string(p ? reinterpret_cast<const char*>(p) : "");
+  };
+  while (sqlite3_step(q.s) == SQLITE_ROW) {
+    Highlight h;
+    h.id = sqlite3_column_int64(q.s, 0);
+    h.start = col(1);
+    h.end = col(2);
+    h.text = col(3);
+    h.note = col(4);
+    h.chapter = col(5);
+    h.color = sqlite3_column_int(q.s, 6);
+    h.created = sqlite3_column_int64(q.s, 7);
+    out.push_back(std::move(h));
+  }
+  return out;
+}
+
+std::optional<int64_t> Store::addHighlight(const std::string& bookPath, const std::string& start, const std::string& end,
+                                           const std::string& text, const std::string& chapter, int color) {
+  Stmt q(impl_->db, "INSERT INTO highlights(book, start, end, text, chapter, color, created) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)");
+  if (!q.ok) return std::nullopt;
+  q.text(1, bookPath);
+  q.text(2, start);
+  q.text(3, end);
+  q.text(4, text);
+  q.text(5, chapter);
+  sqlite3_bind_int(q.s, 6, color);
+  sqlite3_bind_int64(q.s, 7, static_cast<sqlite3_int64>(std::time(nullptr)));
+  if (sqlite3_step(q.s) != SQLITE_DONE) return std::nullopt;
+  return sqlite3_last_insert_rowid(impl_->db);
+}
+
+bool Store::setHighlightColor(int64_t id, int color) {
+  Stmt q(impl_->db, "UPDATE highlights SET color=?2 WHERE id=?1");
+  if (!q.ok) return false;
+  sqlite3_bind_int64(q.s, 1, id);
+  sqlite3_bind_int(q.s, 2, color);
+  return sqlite3_step(q.s) == SQLITE_DONE && sqlite3_changes(impl_->db) == 1;
+}
+
+bool Store::setHighlightNote(int64_t id, const std::string& note) {
+  Stmt q(impl_->db, "UPDATE highlights SET note=?2 WHERE id=?1");
+  if (!q.ok) return false;
+  sqlite3_bind_int64(q.s, 1, id);
+  q.text(2, note);
+  return sqlite3_step(q.s) == SQLITE_DONE && sqlite3_changes(impl_->db) == 1;
+}
+
+bool Store::removeHighlight(int64_t id) {
+  Stmt q(impl_->db, "DELETE FROM highlights WHERE id=?1");
+  if (!q.ok) return false;
+  sqlite3_bind_int64(q.s, 1, id);
+  return sqlite3_step(q.s) == SQLITE_DONE;
+}
+
 bool Store::removeBookmark(int64_t id) {
   Stmt q(impl_->db, "DELETE FROM bookmarks WHERE id=?1");
   if (!q.ok) return false;
@@ -307,11 +389,14 @@ bool Store::removeLibraryEntry(int64_t id) {
   Stmt d1(impl_->db, "DELETE FROM books WHERE path=?1");
   Stmt d2(impl_->db, "DELETE FROM library WHERE id=?1");
   Stmt d3(impl_->db, "DELETE FROM bookmarks WHERE book=?1");
-  if (!d1.ok || !d2.ok || !d3.ok) return false;
+  Stmt d4(impl_->db, "DELETE FROM highlights WHERE book=?1");
+  if (!d1.ok || !d2.ok || !d3.ok || !d4.ok) return false;
   d1.text(1, bookFilePath(hash));
   d3.text(1, bookFilePath(hash));
+  d4.text(1, bookFilePath(hash));
   sqlite3_bind_int64(d2.s, 1, id);
-  return sqlite3_step(d1.s) == SQLITE_DONE && sqlite3_step(d3.s) == SQLITE_DONE && sqlite3_step(d2.s) == SQLITE_DONE;
+  return sqlite3_step(d1.s) == SQLITE_DONE && sqlite3_step(d3.s) == SQLITE_DONE && sqlite3_step(d4.s) == SQLITE_DONE &&
+         sqlite3_step(d2.s) == SQLITE_DONE;
 }
 
 }  // namespace er

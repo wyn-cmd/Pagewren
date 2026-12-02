@@ -39,6 +39,11 @@ cp pagewren-*.tar.gz ~/rpmbuild/SOURCES/
 rpmbuild -ba packaging/fedora/pagewren.spec
 ```
 
+The spec also builds the `pagewren-wordnet` subpackage (the WordNet dictionary for Define). Put
+`WordNet-3.0.tar.gz` from <https://wordnetcode.princeton.edu/3.0/WordNet-3.0.tar.gz> in
+`~/rpmbuild/SOURCES` as well (the spec checks its sha256; `python3` is needed to build). The DEB
+package does not include WordNet yet.
+
 The spec uses only `pkgconfig(...)` BuildRequires, so the same file works on
 openSUSE. `%check` runs `desktop-file-validate` and `appstreamcli validate`.
 AppStream warns that the project's app id (`io.github.wyn-cmd.Pagewren`) has a
