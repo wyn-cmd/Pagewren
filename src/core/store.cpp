@@ -7,11 +7,12 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 
 namespace er {
 namespace {
 
-constexpr int kSchemaVersion = 1;
+constexpr int kSchemaVersion = 2;
 
 struct Stmt {
   Stmt(sqlite3* db, const char* sql) { ok = sqlite3_prepare_v2(db, sql, -1, &s, nullptr) == SQLITE_OK; }
@@ -25,9 +26,24 @@ struct Stmt {
 
 }  // namespace
 
+std::string hashFile(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return "";
+  uint64_t h = 1469598103934665603ull;
+  char buf[1 << 16];
+  while (in.read(buf, sizeof buf) || in.gcount() > 0) {
+    for (std::streamsize i = 0; i < in.gcount(); ++i) h = (h ^ static_cast<unsigned char>(buf[i])) * 1099511628211ull;
+  }
+  if (in.bad()) return "";
+  char out[17];
+  std::snprintf(out, sizeof out, "%016llx", static_cast<unsigned long long>(h));
+  return out;
+}
+
 struct Store::Impl {
   ~Impl() { if (db) sqlite3_close(db); }
   sqlite3* db = nullptr;
+  std::string dataDir;  // canonical directory holding the database, books/ and covers/
   bool exec(const char* sql) {
     char* err = nullptr;
     if (sqlite3_exec(db, sql, nullptr, nullptr, &err) != SQLITE_OK) {
@@ -92,6 +108,29 @@ std::unique_ptr<Store> Store::open(const std::string& path) {
       return nullptr;
     }
   }
+  if (version < 2) {
+    // Library: one row per book the library holds a copy of. The copy's file name is <hash>.epub.
+    if (!impl->exec(
+            "BEGIN;"
+            "CREATE TABLE IF NOT EXISTS library("
+            " id INTEGER PRIMARY KEY,"
+            " hash TEXT NOT NULL UNIQUE,"
+            " title TEXT NOT NULL,"
+            " author TEXT NOT NULL,"
+            " added INTEGER NOT NULL);"
+            "PRAGMA user_version=2;"
+            "COMMIT;")) {
+      impl->exec("ROLLBACK");
+      return nullptr;
+    }
+  }
+  // Canonical, so paths built here match the canonical keys the reader saves reading state under.
+  std::filesystem::path dir = std::filesystem::path(path).parent_path();
+  if (dir.empty()) dir = ".";
+  std::filesystem::path canon = std::filesystem::canonical(dir, ec);
+  impl->dataDir = (ec ? std::filesystem::absolute(dir) : canon).string();
+  std::filesystem::create_directories(std::filesystem::path(impl->dataDir) / "books", ec);
+  std::filesystem::create_directories(std::filesystem::path(impl->dataDir) / "covers", ec);
   return std::unique_ptr<Store>(new Store(std::move(impl)));
 }
 
@@ -133,6 +172,86 @@ bool Store::setIntSetting(const std::string& key, int value) {
   q.text(1, key);
   q.text(2, std::to_string(value));
   return sqlite3_step(q.s) == SQLITE_DONE;
+}
+
+
+std::string Store::booksDir() const { return impl_->dataDir + "/books"; }
+std::string Store::coversDir() const { return impl_->dataDir + "/covers"; }
+std::string Store::bookFilePath(const std::string& hash) const { return booksDir() + "/" + hash + ".epub"; }
+std::string Store::coverFilePath(const std::string& hash) const { return coversDir() + "/" + hash + ".png"; }
+
+namespace {
+std::string colText(sqlite3_stmt* s, int i) {
+  const unsigned char* p = sqlite3_column_text(s, i);
+  return p ? reinterpret_cast<const char*>(p) : "";
+}
+}  // namespace
+
+std::vector<LibraryEntry> Store::libraryEntries() {
+  std::vector<LibraryEntry> out;
+  // Reading state is keyed by the copy's path; recent reading sorts first, never-opened books by date added.
+  Stmt q(impl_->db,
+         "SELECT l.id, l.hash, l.title, l.author, l.added, b.progress"
+         " FROM library l LEFT JOIN books b ON b.path = ?1 || l.hash || '.epub'"
+         " ORDER BY COALESCE(b.last_opened, l.added) DESC, l.id DESC");
+  if (!q.ok) return out;
+  q.text(1, booksDir() + "/");
+  while (sqlite3_step(q.s) == SQLITE_ROW) {
+    LibraryEntry e;
+    e.id = sqlite3_column_int64(q.s, 0);
+    e.hash = colText(q.s, 1);
+    e.title = colText(q.s, 2);
+    e.author = colText(q.s, 3);
+    e.added = sqlite3_column_int64(q.s, 4);
+    e.started = sqlite3_column_type(q.s, 5) != SQLITE_NULL;
+    e.progress = e.started ? sqlite3_column_double(q.s, 5) : 0;
+    e.path = bookFilePath(e.hash);
+    e.coverPath = coverFilePath(e.hash);
+    out.push_back(std::move(e));
+  }
+  return out;
+}
+
+std::optional<LibraryEntry> Store::libraryEntryByHash(const std::string& hash) {
+  for (auto& e : libraryEntries())
+    if (e.hash == hash) return e;
+  return std::nullopt;
+}
+
+std::optional<int64_t> Store::addLibraryEntry(const std::string& hash, const std::string& title, const std::string& author) {
+  Stmt q(impl_->db, "INSERT INTO library(hash, title, author, added) VALUES(?1, ?2, ?3, ?4)");
+  if (!q.ok) return std::nullopt;
+  q.text(1, hash);
+  q.text(2, title);
+  q.text(3, author);
+  sqlite3_bind_int64(q.s, 4, static_cast<sqlite3_int64>(std::time(nullptr)));
+  if (sqlite3_step(q.s) != SQLITE_DONE) return std::nullopt;  // includes a duplicate hash
+  return sqlite3_last_insert_rowid(impl_->db);
+}
+
+bool Store::removeLibraryEntry(int64_t id) {
+  std::string hash;
+  {
+    Stmt q(impl_->db, "SELECT hash FROM library WHERE id=?1");
+    if (!q.ok) return false;
+    sqlite3_bind_int64(q.s, 1, id);
+    if (sqlite3_step(q.s) != SQLITE_ROW) return false;
+    hash = colText(q.s, 0);
+  }
+  // Files first: if the copy cannot be deleted the book stays in the library and the user is told.
+  std::error_code ec;
+  std::filesystem::remove(bookFilePath(hash), ec);
+  if (ec) {
+    std::fprintf(stderr, "store: cannot delete %s: %s\n", bookFilePath(hash).c_str(), ec.message().c_str());
+    return false;
+  }
+  std::filesystem::remove(coverFilePath(hash), ec);  // a leftover thumbnail is harmless
+  Stmt d1(impl_->db, "DELETE FROM books WHERE path=?1");
+  Stmt d2(impl_->db, "DELETE FROM library WHERE id=?1");
+  if (!d1.ok || !d2.ok) return false;
+  d1.text(1, bookFilePath(hash));
+  sqlite3_bind_int64(d2.s, 1, id);
+  return sqlite3_step(d1.s) == SQLITE_DONE && sqlite3_step(d2.s) == SQLITE_DONE;
 }
 
 }  // namespace er

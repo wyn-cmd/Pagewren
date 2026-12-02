@@ -2,9 +2,11 @@
 #pragma once
 // Persistent state (reading positions, settings) in one SQLite file. No GTK, no crengine.
 // Not thread-safe: use from one thread (the UI thread).
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace er {
 
@@ -12,6 +14,22 @@ struct BookState {
   std::string position;  // engine position string (crengine XPointer); survives re-layout
   double progress = 0;   // 0..1
 };
+
+// One book in the library. The library owns a copy of the EPUB (in booksDir()).
+struct LibraryEntry {
+  int64_t id = 0;
+  std::string hash;       // content hash; names the copy and the cover file
+  std::string title, author;
+  std::string path;       // absolute path of the library's copy; this is also the reading-state key
+  std::string coverPath;  // absolute path of the cover thumbnail (PNG); the file may not exist
+  int64_t added = 0;      // unix time
+  bool started = false;   // true once the book has been opened (a reading state exists)
+  double progress = 0;    // 0..1, meaningful only when started
+};
+
+// Non-cryptographic 64-bit content hash (FNV-1a) as 16 hex digits; empty string if unreadable.
+// Used to detect the same file being added twice and to name files; not for security.
+std::string hashFile(const std::string& path);
 
 class Store {
  public:
@@ -29,6 +47,23 @@ class Store {
 
   std::optional<int> intSetting(const std::string& key);
   bool setIntSetting(const std::string& key, int value);
+
+  // ---- library ----
+  // Copies of books and cover thumbnails live next to the database, under a canonical path.
+  std::string booksDir() const;
+  std::string coversDir() const;
+  std::string bookFilePath(const std::string& hash) const;   // booksDir()/<hash>.epub
+  std::string coverFilePath(const std::string& hash) const;  // coversDir()/<hash>.png
+
+  // Most recently read or added first.
+  std::vector<LibraryEntry> libraryEntries();
+  std::optional<LibraryEntry> libraryEntryByHash(const std::string& hash);
+  // Records a book whose copy is already at bookFilePath(hash). Returns the new id, or nullopt if
+  // the hash is already in the library or the write failed.
+  std::optional<int64_t> addLibraryEntry(const std::string& hash, const std::string& title, const std::string& author);
+  // Deletes the copy and the cover from disk, then the library row and the reading state. Returns
+  // false, changing nothing in the database, if the copy cannot be deleted.
+  bool removeLibraryEntry(int64_t id);
 
  private:
   struct Impl;

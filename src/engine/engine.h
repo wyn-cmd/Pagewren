@@ -34,6 +34,13 @@ struct EngineSettings {
   uint32_t backgroundColor = 0xFFFFFF;  // 0xRRGGBB
 };
 
+// Title, author and cover thumbnail of a book, read without laying the book out.
+struct BookInfo {
+  std::string title, author;
+  bool hasCover = false;
+  PageImage cover;  // fitted inside the requested box, aspect ratio kept
+};
+
 class Engine {
  public:
   Engine();
@@ -67,6 +74,11 @@ class Engine {
 
   std::string title() const;
   std::string author() const;
+
+  // Reads metadata and a cover thumbnail (at most thumbW x thumbH pixels) from an EPUB. Returns false
+  // if the file cannot be opened as a book. Parses the whole book but skips layout, so it is much
+  // cheaper than open() + pageCount(); still call it off the UI thread.
+  static bool readInfo(const std::string& path, int thumbW, int thumbH, BookInfo& out);
 
  private:
   struct Impl;

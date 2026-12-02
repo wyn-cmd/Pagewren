@@ -236,6 +236,35 @@ std::vector<TocEntry> Engine::toc() {
   return out;
 }
 
+bool Engine::readInfo(const std::string& path, int thumbW, int thumbH, BookInfo& out) {
+  out = BookInfo();
+  Engine e;
+  if (!e.open(path, 600, 800)) return false;
+  ER_LOCK;
+  out.title = e.title();
+  out.author = e.author();
+  LVStreamRef stream = e.impl_->view->getCoverPageImageStream();
+  if (stream.isNull() || thumbW <= 0 || thumbH <= 0) return true;
+  LVImageSourceRef img = LVCreateStreamCopyImageSource(stream);
+  if (img.isNull()) return true;
+  int iw = img->GetWidth(), ih = img->GetHeight();
+  if (iw <= 0 || ih <= 0) return true;  // undecodable cover: the book is still fine
+  double k = std::min(double(thumbW) / iw, double(thumbH) / ih);
+  if (k > 1) k = 1;  // never upscale
+  int w = std::max(1, int(iw * k)), h = std::max(1, int(ih * k));
+  LVColorDrawBuf buf(w, h, 32);
+  buf.Clear(0xFFFFFF);
+  buf.Draw(img, 0, 0, w, h, true);
+  out.cover.width = w;
+  out.cover.height = h;
+  out.cover.stride = w * 4;
+  out.cover.pixels.resize(static_cast<size_t>(out.cover.stride) * h);
+  for (int y = 0; y < h; ++y)
+    std::copy_n(buf.GetScanLine(y), out.cover.stride, out.cover.pixels.data() + static_cast<size_t>(y) * out.cover.stride);
+  out.hasCover = true;
+  return true;
+}
+
 std::string Engine::title() const {
   ER_LOCK;
   return impl_->view ? toUtf8(impl_->view->getTitle()) : "";
