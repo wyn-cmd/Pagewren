@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "pageview.h"
+
+#include <algorithm>
+#include <cmath>
+
+struct _ErPageView {
+  GtkWidget parent;
+  GdkTexture *cur, *other;
+  int dir;
+  ErTurnStyle style;
+  double progress, from, to;
+  gboolean begun, animating, commit, fade;
+  guint tick;
+  gint64 t0, last;
+  int slowFrames;
+  ErPageViewResize resizeCb;
+  gpointer resizeData;
+  int maxColumn;           // 0: the column fills the widget
+  int reportedW, reportedH;
+  GdkRGBA bg;
+};
+
+G_DEFINE_FINAL_TYPE(ErPageView, er_page_view, GTK_TYPE_WIDGET)
+
+namespace {
+
+constexpr double kSlideMs = 260, kFlipMs = 360;
+constexpr gint64 kSlowFrameUs = 40 * 1000;  // two frames this slow in a row: fall back to a fade
+
+graphene_point_t* pt(float x, float y) {
+  static thread_local graphene_point_t p;
+  p = GRAPHENE_POINT_INIT(x, y);
+  return &p;
+}
+
+void stopTick(ErPageView* v) {
+  if (v->tick) gtk_widget_remove_tick_callback(GTK_WIDGET(v), v->tick);
+  v->tick = 0;
+  v->animating = FALSE;
+}
+
+void endTransition(ErPageView* v, gboolean commit) {
+  stopTick(v);
+  if (commit && v->other) {
+    g_clear_object(&v->cur);
+    v->cur = v->other;
+    v->other = nullptr;
+  }
+  g_clear_object(&v->other);
+  v->begun = FALSE;
+  v->fade = FALSE;
+  v->progress = 0;
+  gtk_widget_queue_draw(GTK_WIDGET(v));
+}
+
+void shade(GtkSnapshot* s, const graphene_rect_t* r, float alpha) {
+  if (alpha <= 0.001f) return;
+  GdkRGBA c = {0, 0, 0, alpha};
+  gtk_snapshot_append_color(s, &c, r);
+}
+
+gboolean onTick(GtkWidget* w, GdkFrameClock* clock, gpointer) {
+  ErPageView* v = ER_PAGE_VIEW(w);
+  gint64 now = gdk_frame_clock_get_frame_time(clock);
+  if (!v->t0) v->t0 = now;
+  if (v->last && now - v->last > kSlowFrameUs) ++v->slowFrames; else v->slowFrames = 0;
+  v->last = now;
+  if (v->slowFrames >= 2) v->fade = TRUE;  // older GPU: a cheap crossfade instead of the slide or flip
+  double ms = (v->style == ER_TURN_FLIP ? kFlipMs : kSlideMs) * std::max(0.3, std::fabs(v->to - v->from));
+  double t = std::min(1.0, double(now - v->t0) / 1000.0 / ms);
+  double eased = 1 - std::pow(1 - t, 3);
+  v->progress = v->from + (v->to - v->from) * eased;
+  if (t >= 1) {
+    endTransition(v, v->commit);
+    return G_SOURCE_REMOVE;
+  }
+  gtk_widget_queue_draw(w);
+  return G_SOURCE_CONTINUE;
+}
+
+int columnWidth(ErPageView* v, int widgetW) {
+  return v->maxColumn > 0 ? std::min(widgetW, v->maxColumn) : widgetW;
+}
+
+// The layout size is the column's, so it only changes when the column does: docking a sidebar in a
+// wide window moves the column without any re-layout.
+void reportSize(ErPageView* v, int width, int height) {
+  int cw = columnWidth(v, width);
+  if (cw == v->reportedW && height == v->reportedH) return;
+  v->reportedW = cw;
+  v->reportedH = height;
+  if (v->resizeCb) v->resizeCb(cw, height, v->resizeData);
+}
+
+void snapshot(GtkWidget* w, GtkSnapshot* s) {
+  ErPageView* v = ER_PAGE_VIEW(w);
+  float fullW = gtk_widget_get_width(w), H = gtk_widget_get_height(w);
+  if (fullW <= 0 || H <= 0) return;
+  // The page is a column, centred and no wider than maxColumn; the rest of the widget is background.
+  float W = float(columnWidth(v, int(fullW)));
+  float x0 = float(int((fullW - W) / 2));
+  if (W < fullW) {
+    graphene_rect_t all = GRAPHENE_RECT_INIT(0, 0, fullW, H);
+    gtk_snapshot_append_color(s, &v->bg, &all);
+  }
+  gtk_snapshot_save(s);
+  gtk_snapshot_translate(s, pt(x0, 0));
+  graphene_rect_t r = GRAPHENE_RECT_INIT(0, 0, W, H);
+  if (!v->other) {
+    if (v->cur) gtk_snapshot_append_texture(s, v->cur, &r);
+    gtk_snapshot_restore(s);
+    return;
+  }
+  float p = float(std::clamp(v->progress, 0.0, 1.0));
+  gtk_snapshot_push_clip(s, &r);
+  if (v->fade || v->style == ER_TURN_NONE) {
+    if (v->cur) gtk_snapshot_append_texture(s, v->cur, &r);
+    gtk_snapshot_push_opacity(s, p);
+    gtk_snapshot_append_texture(s, v->other, &r);
+    gtk_snapshot_pop(s);
+  } else if (v->style == ER_TURN_SLIDE) {
+    float offCur = -v->dir * W * p, offOther = v->dir * W * (1 - p);
+    if (v->cur) {
+      gtk_snapshot_save(s);
+      gtk_snapshot_translate(s, pt(offCur, 0));
+      gtk_snapshot_append_texture(s, v->cur, &r);
+      gtk_snapshot_restore(s);
+    }
+    gtk_snapshot_save(s);
+    gtk_snapshot_translate(s, pt(offOther, 0));
+    gtk_snapshot_append_texture(s, v->other, &r);
+    gtk_snapshot_restore(s);
+  } else {
+    // 3D flip about the left (spine) edge. Forward: the current page turns away over a static next
+    // page. Back: the previous page turns in over the static current page.
+    bool fwd = v->dir > 0;
+    GdkTexture* under = fwd ? v->other : v->cur;
+    GdkTexture* top = fwd ? v->cur : v->other;
+    float open = fwd ? p : 1 - p;  // 0 flat, 1 edge-on
+    if (under) gtk_snapshot_append_texture(s, under, &r);
+    shade(s, &r, 0.35f * (1 - open));  // shadow cast on the page underneath
+    if (top) {
+      gtk_snapshot_save(s);
+      gtk_snapshot_translate(s, pt(W / 2, H / 2));
+      gtk_snapshot_perspective(s, 2 * W);
+      gtk_snapshot_translate(s, pt(-W / 2, 0));
+      gtk_snapshot_rotate_3d(s, -90.0f * open, graphene_vec3_y_axis());
+      gtk_snapshot_translate(s, pt(0, -H / 2));
+      gtk_snapshot_append_texture(s, top, &r);
+      shade(s, &r, 0.28f * open);  // the turning page darkens as it tilts away from the light
+      gtk_snapshot_restore(s);
+    }
+  }
+  gtk_snapshot_pop(s);
+  gtk_snapshot_restore(s);
+}
+
+void sizeChanged(GtkWidget* w, int width, int height, int) {
+  ErPageView* v = ER_PAGE_VIEW(w);
+  reportSize(v, width, height);
+}
+
+void dispose(GObject* o) {
+  ErPageView* v = ER_PAGE_VIEW(o);
+  stopTick(v);
+  g_clear_object(&v->cur);
+  g_clear_object(&v->other);
+  G_OBJECT_CLASS(er_page_view_parent_class)->dispose(o);
+}
+
+}  // namespace
+
+static void er_page_view_class_init(ErPageViewClass* k) {
+  GTK_WIDGET_CLASS(k)->snapshot = snapshot;
+  GTK_WIDGET_CLASS(k)->size_allocate = sizeChanged;
+  G_OBJECT_CLASS(k)->dispose = dispose;
+}
+
+static void er_page_view_init(ErPageView* v) {
+  v->bg = {1, 1, 1, 1};
+  gtk_widget_set_hexpand(GTK_WIDGET(v), TRUE);
+  gtk_widget_set_vexpand(GTK_WIDGET(v), TRUE);
+  gtk_widget_set_focusable(GTK_WIDGET(v), TRUE);
+}
+
+GtkWidget* er_page_view_new(void) { return GTK_WIDGET(g_object_new(ER_TYPE_PAGE_VIEW, nullptr)); }
+
+void er_page_view_set_page(ErPageView* v, GdkTexture* page) {
+  endTransition(v, FALSE);
+  g_set_object(&v->cur, page);
+  gtk_widget_queue_draw(GTK_WIDGET(v));
+}
+
+gboolean er_page_view_has_page(ErPageView* v) { return v->cur != nullptr; }
+
+void er_page_view_begin(ErPageView* v, GdkTexture* next, int dir, ErTurnStyle style) {
+  endTransition(v, FALSE);
+  g_set_object(&v->other, next);
+  v->dir = dir >= 0 ? 1 : -1;
+  v->style = style;
+  v->progress = 0;
+  v->begun = TRUE;
+  gtk_widget_queue_draw(GTK_WIDGET(v));
+}
+
+void er_page_view_set_progress(ErPageView* v, double progress) {
+  if (!v->begun || v->animating) return;
+  v->progress = std::clamp(progress, 0.0, 1.0);
+  gtk_widget_queue_draw(GTK_WIDGET(v));
+}
+
+void er_page_view_finish(ErPageView* v, gboolean commit) {
+  if (!v->begun) return;
+  v->commit = commit;
+  v->from = v->progress;
+  v->to = commit ? 1 : 0;
+  v->t0 = v->last = 0;
+  v->slowFrames = 0;
+  v->animating = TRUE;
+  if (!v->tick) v->tick = gtk_widget_add_tick_callback(GTK_WIDGET(v), onTick, nullptr, nullptr);
+}
+
+void er_page_view_complete(ErPageView* v, gboolean commit) {
+  if (v->begun) endTransition(v, v->animating ? v->commit : commit);
+}
+
+gboolean er_page_view_in_transition(ErPageView* v) { return v->begun; }
+
+void er_page_view_set_resize_callback(ErPageView* v, ErPageViewResize cb, gpointer data) {
+  v->resizeCb = cb;
+  v->resizeData = data;
+}
+
+void er_page_view_set_max_column(ErPageView* v, int width) {
+  if (v->maxColumn == width) return;
+  v->maxColumn = width;
+  int w = gtk_widget_get_width(GTK_WIDGET(v)), h = gtk_widget_get_height(GTK_WIDGET(v));
+  if (w > 0 && h > 0) reportSize(v, w, h);
+  gtk_widget_queue_draw(GTK_WIDGET(v));
+}
+
+void er_page_view_set_background(ErPageView* v, unsigned rgb) {
+  v->bg = {float((rgb >> 16) & 255) / 255, float((rgb >> 8) & 255) / 255, float(rgb & 255) / 255, 1};
+  gtk_widget_queue_draw(GTK_WIDGET(v));
+}

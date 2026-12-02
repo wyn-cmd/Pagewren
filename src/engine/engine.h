@@ -32,6 +32,9 @@ struct EngineSettings {
   int marginPx = 48;
   uint32_t textColor = 0x000000;        // 0xRRGGBB
   uint32_t backgroundColor = 0xFFFFFF;  // 0xRRGGBB
+  int lineSpacingPct = 100;             // 100..200
+  bool forceFont = false;               // true: fontFamily overrides fonts set by the book's own CSS
+  bool justify = false;                 // true forces justified paragraphs; false leaves the book's own alignment
 };
 
 // Title, author and cover thumbnail of a book, read without laying the book out.
@@ -55,9 +58,10 @@ class Engine {
   // Re-layout for a new viewport (layout is lazy: cost is paid on the next query/render).
   void resize(int w, int h);
 
-  // Change viewport, text size and margin together, lay out now, and stay at the same place in
-  // the text. Whole-book layout: seconds on very large books, so call it off the UI thread.
-  void apply(int w, int h, int fontSizePx, int marginPx);
+  // Change viewport and every text setting together (font, size, margin, spacing, justification,
+  // colours), lay out now, and stay at the same place in the text. Whole-book layout: seconds on
+  // very large books, so call it off the UI thread. Does nothing if nothing changed.
+  void apply(int w, int h, const EngineSettings& s);
 
   int pageCount();    // triggers layout if needed
   int currentPage();  // 0-based
@@ -69,6 +73,11 @@ class Engine {
   std::string position();
   bool goToPosition(const std::string& position);  // false if the string is not valid for this book
   void goToPage(int page);                         // clamped to the valid range
+
+  // Page (0-based, in the current layout) holding a position string, or -1 if it is not valid.
+  int pageOfPosition(const std::string& position);
+  // First words of the current page, whitespace collapsed, at most maxChars characters (UTF-8 safe).
+  std::string pageSnippet(int maxChars);
 
   std::vector<TocEntry> toc();  // empty if the book has no table of contents
 

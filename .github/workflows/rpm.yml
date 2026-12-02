@@ -1,0 +1,67 @@
+name: RPM package
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rpm:
+    name: Build RPM (Fedora 45)
+    runs-on: ubuntu-latest
+    container: fedora:45
+    steps:
+      - name: Install git in the container
+        run: dnf install -y git tar gzip
+
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Check tag matches the project version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version=$(sed -n 's/^project(pagewren VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+          echo "tag=$tag version=$version"
+          test "$tag" = "$version"
+
+      - name: Install build dependencies
+        run: >
+          dnf install -y rpm-build cmake ninja-build gcc-c++ desktop-file-utils appstream
+          'pkgconfig(gtk4)' 'pkgconfig(libadwaita-1)' 'pkgconfig(sqlite3)'
+          'pkgconfig(fontconfig)' 'pkgconfig(freetype2)' 'pkgconfig(fribidi)'
+          'pkgconfig(harfbuzz)' 'pkgconfig(zlib)' 'pkgconfig(libpng)'
+          'pkgconfig(libjpeg)' 'pkgconfig(libwebp)' 'pkgconfig(libunibreak)'
+          'pkgconfig(libutf8proc)' 'pkgconfig(libxxhash)'
+
+      - name: Build RPM
+        run: |
+          packaging/make-tarball.sh
+          mkdir -p "$HOME/rpmbuild/SOURCES"
+          cp pagewren-*.tar.gz "$HOME/rpmbuild/SOURCES/"
+          rpmbuild -bb packaging/fedora/pagewren.spec --define "_topdir $HOME/rpmbuild"
+          mkdir -p dist
+          cp "$HOME"/rpmbuild/RPMS/*/pagewren-[0-9]*.rpm dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pagewren-rpm
+          path: dist/*.rpm
+
+      - name: Attach packages to the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.rpm
+          fail_on_unmatched_files: true

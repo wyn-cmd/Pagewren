@@ -12,7 +12,7 @@
 namespace er {
 namespace {
 
-constexpr int kSchemaVersion = 2;
+constexpr int kSchemaVersion = 3;
 
 struct Stmt {
   Stmt(sqlite3* db, const char* sql) { ok = sqlite3_prepare_v2(db, sql, -1, &s, nullptr) == SQLITE_OK; }
@@ -124,6 +124,23 @@ std::unique_ptr<Store> Store::open(const std::string& path) {
       return nullptr;
     }
   }
+  if (version < 3) {
+    if (!impl->exec(
+            "BEGIN;"
+            "CREATE TABLE IF NOT EXISTS bookmarks("
+            " id INTEGER PRIMARY KEY,"
+            " book TEXT NOT NULL,"
+            " position TEXT NOT NULL,"
+            " chapter TEXT NOT NULL,"
+            " snippet TEXT NOT NULL,"
+            " created INTEGER NOT NULL);"
+            "CREATE INDEX IF NOT EXISTS bookmarks_book ON bookmarks(book);"
+            "PRAGMA user_version=3;"
+            "COMMIT;")) {
+      impl->exec("ROLLBACK");
+      return nullptr;
+    }
+  }
   // Canonical, so paths built here match the canonical keys the reader saves reading state under.
   std::filesystem::path dir = std::filesystem::path(path).parent_path();
   if (dir.empty()) dir = ".";
@@ -174,6 +191,47 @@ bool Store::setIntSetting(const std::string& key, int value) {
   return sqlite3_step(q.s) == SQLITE_DONE;
 }
 
+
+std::vector<Bookmark> Store::bookmarks(const std::string& bookPath) {
+  std::vector<Bookmark> out;
+  Stmt q(impl_->db, "SELECT id, position, chapter, snippet, created FROM bookmarks WHERE book=?1 ORDER BY created, id");
+  if (!q.ok) return out;
+  q.text(1, bookPath);
+  auto col = [&](int i) {
+    const unsigned char* p = sqlite3_column_text(q.s, i);
+    return std::string(p ? reinterpret_cast<const char*>(p) : "");
+  };
+  while (sqlite3_step(q.s) == SQLITE_ROW) {
+    Bookmark b;
+    b.id = sqlite3_column_int64(q.s, 0);
+    b.position = col(1);
+    b.chapter = col(2);
+    b.snippet = col(3);
+    b.created = sqlite3_column_int64(q.s, 4);
+    out.push_back(std::move(b));
+  }
+  return out;
+}
+
+std::optional<int64_t> Store::addBookmark(const std::string& bookPath, const std::string& position,
+                                          const std::string& chapter, const std::string& snippet) {
+  Stmt q(impl_->db, "INSERT INTO bookmarks(book, position, chapter, snippet, created) VALUES(?1, ?2, ?3, ?4, ?5)");
+  if (!q.ok) return std::nullopt;
+  q.text(1, bookPath);
+  q.text(2, position);
+  q.text(3, chapter);
+  q.text(4, snippet);
+  sqlite3_bind_int64(q.s, 5, static_cast<sqlite3_int64>(std::time(nullptr)));
+  if (sqlite3_step(q.s) != SQLITE_DONE) return std::nullopt;
+  return sqlite3_last_insert_rowid(impl_->db);
+}
+
+bool Store::removeBookmark(int64_t id) {
+  Stmt q(impl_->db, "DELETE FROM bookmarks WHERE id=?1");
+  if (!q.ok) return false;
+  sqlite3_bind_int64(q.s, 1, id);
+  return sqlite3_step(q.s) == SQLITE_DONE;
+}
 
 std::string Store::booksDir() const { return impl_->dataDir + "/books"; }
 std::string Store::coversDir() const { return impl_->dataDir + "/covers"; }
@@ -248,10 +306,12 @@ bool Store::removeLibraryEntry(int64_t id) {
   std::filesystem::remove(coverFilePath(hash), ec);  // a leftover thumbnail is harmless
   Stmt d1(impl_->db, "DELETE FROM books WHERE path=?1");
   Stmt d2(impl_->db, "DELETE FROM library WHERE id=?1");
-  if (!d1.ok || !d2.ok) return false;
+  Stmt d3(impl_->db, "DELETE FROM bookmarks WHERE book=?1");
+  if (!d1.ok || !d2.ok || !d3.ok) return false;
   d1.text(1, bookFilePath(hash));
+  d3.text(1, bookFilePath(hash));
   sqlite3_bind_int64(d2.s, 1, id);
-  return sqlite3_step(d1.s) == SQLITE_DONE && sqlite3_step(d2.s) == SQLITE_DONE;
+  return sqlite3_step(d1.s) == SQLITE_DONE && sqlite3_step(d3.s) == SQLITE_DONE && sqlite3_step(d2.s) == SQLITE_DONE;
 }
 
 }  // namespace er

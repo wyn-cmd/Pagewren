@@ -6,11 +6,15 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <algorithm>
 #include <map>
 #include <memory>
+#include <set>
 #include <vector>
 
 #include "engine.h"
+#include "pageview.h"
+#include "prefs.h"
 #include "store.h"
 
 namespace {
@@ -18,11 +22,19 @@ namespace {
 constexpr int kFontLadder[] = {14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48};  // CSS px
 constexpr int kFontCount = sizeof(kFontLadder) / sizeof(kFontLadder[0]);
 constexpr int kDefaultFont = 22;
-constexpr int kMarginPx = 48;
 constexpr guint kResizeDebounceMs = 150;  // one-shot, armed only while the window is being resized
 constexpr guint kSpinnerDelayMs = 250;    // show "busy" only if layout takes longer than this
 constexpr gint64 kWheelCooldownUs = 150 * 1000;
 constexpr double kFlickThreshold = 40;  // accumulated touchpad scroll units that count as one flick
+constexpr double kDragStart = 12;       // horizontal touchpad travel before a finger-following drag begins
+constexpr double kDragFull = 0.4;       // fraction of the page width that drags a turn all the way
+constexpr double kDragCommit = 0.35;    // progress at which letting go completes the turn
+constexpr double kFlingSpeed = 500;     // scroll units per second at release that count as a fling
+constexpr gint64 kVelocityWindowUs = 120 * 1000;  // release speed is measured over this last stretch
+constexpr guint kHideSeconds = 3;       // controls hide after this long without activity
+constexpr int kColumnBase = 860;        // widest reading column (logical px) at the default text size
+constexpr int kColumnMin = 700;         // ... and the narrowest cap, for small text
+constexpr double kTopZone = 56;         // pointer this close to the top edge reveals the controls
 
 int nearestFontIndex(int px) {
   int best = 0;
@@ -36,8 +48,27 @@ std::map<std::string, GtkWidget*> g_windows;
 
 struct Want {
   int w = 0, h = 0, font = 0, margin = 0;
-  bool operator==(const Want& o) const { return w == o.w && h == o.h && font == o.font && margin == o.margin; }
+  std::string family;
+  int spacing = 100;
+  bool justify = false, forceFont = false;
+  uint32_t text = 0, bg = 0xFFFFFF;
+  bool operator==(const Want& o) const {
+    return w == o.w && h == o.h && font == o.font && margin == o.margin && family == o.family && spacing == o.spacing &&
+           justify == o.justify && forceFont == o.forceFont && text == o.text && bg == o.bg;
+  }
   bool operator!=(const Want& o) const { return !(*this == o); }
+  er::EngineSettings settings() const {
+    er::EngineSettings s;
+    s.fontFamily = family;
+    s.fontSizePx = font;
+    s.marginPx = margin;
+    s.lineSpacingPct = spacing;
+    s.justify = justify;
+    s.forceFont = forceFont;
+    s.textColor = text;
+    s.backgroundColor = bg;
+    return s;
+  }
 };
 
 struct Reader : std::enable_shared_from_this<Reader> {
@@ -51,6 +82,14 @@ struct Reader : std::enable_shared_from_this<Reader> {
   bool tocBuilt = false;
 
   GtkWidget *window = nullptr, *area = nullptr, *split = nullptr, *tocList = nullptr, *pageLabel = nullptr;
+  GtkWidget* toolbar = nullptr;
+  ErPageView* view = nullptr;
+  GtkWidget *side = nullptr, *sideStack = nullptr, *bmStack = nullptr, *bmList = nullptr, *bmButton = nullptr;
+  std::vector<er::Bookmark> marks;
+  std::vector<int> marksPage;  // page of each bookmark in the current layout (-1: not found)
+  std::set<int> markPages;
+  bool updatingBm = false;
+  bool tocData = false;
   GtkWidget *loading = nullptr, *errorPage = nullptr;
   AdwWindowTitle* title = nullptr;
 
@@ -58,7 +97,12 @@ struct Reader : std::enable_shared_from_this<Reader> {
   int scale = 1;
   int fontIdx = 4;
   Want want, applied;
-  guint resizeTimer = 0, spinnerTimer = 0;
+  guint resizeTimer = 0, spinnerTimer = 0, hideTimer = 0;
+  bool overHeader = false;
+  bool dragging = false, dragBlocked = false;
+  int dragDir = 0;
+  double dragProgress = 0;
+  std::vector<std::pair<gint64, double>> samples;  // recent (time, accumulated horizontal scroll)
   gint64 lastWheel = 0;
   double accX = 0, accY = 0;
   bool flickDone = false;
@@ -76,12 +120,109 @@ struct Reader : std::enable_shared_from_this<Reader> {
   void updatePageLabel() {
     std::string s = std::to_string(engine.currentPage() + 1) + " / " + std::to_string(engine.pageCount());
     gtk_label_set_text(GTK_LABEL(pageLabel), s.c_str());
+    if (bmButton) {
+      updatingBm = true;
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(bmButton), markPages.count(engine.currentPage()) > 0);
+      updatingBm = false;
+    }
   }
 
-  void rerender() {
+  // The column is as wide as a comfortable line, in proportion to the text size, so a docked sidebar
+  // fits beside it without changing the layout in any window wide enough for both.
+  int columnCap() const { return std::max(kColumnMin, kColumnBase * kFontLadder[fontIdx] / kDefaultFont); }
+
+  // Renders the current page into a texture. dir != 0 animates the change (forward or back) when
+  // animations are on; dir == 0 just shows the page.
+  GdkTexture* renderTexture() {
     engine.render(page);
     updatePageLabel();
-    gtk_widget_queue_draw(area);
+    if (markPages.count(engine.currentPage())) drawRibbon();
+    GBytes* bytes = g_bytes_new(page.pixels.data(), page.pixels.size());
+    GdkTexture* t = gdk_memory_texture_new(page.width, page.height, GDK_MEMORY_B8G8R8X8, bytes, page.stride);
+    g_bytes_unref(bytes);
+    return t;
+  }
+
+  // A bookmark ribbon in the top-right corner, drawn into the page image so it turns with the page.
+  void drawRibbon() {
+    cairo_surface_t* s = cairo_image_surface_create_for_data(page.pixels.data(), CAIRO_FORMAT_RGB24, page.width,
+                                                             page.height, page.stride);
+    cairo_t* cr = cairo_create(s);
+    double k = scale, w = 26 * k, h = 46 * k, x = page.width - 44 * k;
+    cairo_move_to(cr, x, 0);
+    cairo_line_to(cr, x + w, 0);
+    cairo_line_to(cr, x + w, h);
+    cairo_line_to(cr, x + w / 2, h - 11 * k);
+    cairo_line_to(cr, x, h);
+    cairo_close_path(cr);
+    cairo_set_source_rgb(cr, 0.82, 0.24, 0.21);
+    cairo_fill(cr);
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+  }
+
+  void show(int dir) {
+    GdkTexture* t = renderTexture();
+    if (dir != 0 && er_page_view_has_page(view) && prefs_animations_on()) {
+      er_page_view_begin(view, t, dir, static_cast<ErTurnStyle>(prefs().turnStyle));
+      er_page_view_finish(view, TRUE);
+    } else {
+      er_page_view_set_page(view, t);
+    }
+    g_object_unref(t);
+  }
+
+  void rerender() { show(0); }
+
+  Want makeWant(int w, int h) const {
+    ThemeColors c = prefs_theme_colors();
+    Want n;
+    n.w = w;
+    n.h = h;
+    n.font = kFontLadder[fontIdx] * scale;
+    n.margin = prefs().margin * scale;
+    n.family = prefs_font_family(prefs().fontChoice);
+    n.spacing = prefs().lineSpacing;
+    n.justify = prefs().justify;
+    n.forceFont = prefs().fontChoice != 0;  // the default font leaves the book's own fonts alone
+    n.text = c.text;
+    n.bg = c.background;
+    return n;
+  }
+
+  // The shared preferences changed: re-flow if a text or colour setting differs from what is laid out.
+  void prefsChanged() {
+    if (closed || want.w <= 0 || want.h <= 0) return;
+    want = makeWant(want.w, want.h);
+    er_page_view_set_background(view, want.bg);
+    pump();
+  }
+
+  // ---- controls (header bar) that hide while reading ----
+  void armHide() {
+    if (hideTimer) g_source_remove(hideTimer);
+    hideTimer = g_timeout_add_seconds(kHideSeconds, hideCb, this);
+  }
+  static gboolean hideCb(gpointer data) {
+    Reader* r = static_cast<Reader*>(data);
+    r->hideTimer = 0;
+    if (r->closed) return G_SOURCE_REMOVE;
+    if (r->overHeader) r->armHide();
+    else adw_toolbar_view_set_reveal_top_bars(ADW_TOOLBAR_VIEW(r->toolbar), FALSE);
+    return G_SOURCE_REMOVE;
+  }
+  bool controlsShown() const { return adw_toolbar_view_get_reveal_top_bars(ADW_TOOLBAR_VIEW(toolbar)); }
+  void showControls() {
+    adw_toolbar_view_set_reveal_top_bars(ADW_TOOLBAR_VIEW(toolbar), TRUE);
+    armHide();
+  }
+  void toggleControls() {
+    if (controlsShown()) {
+      if (hideTimer) { g_source_remove(hideTimer); hideTimer = 0; }
+      adw_toolbar_view_set_reveal_top_bars(ADW_TOOLBAR_VIEW(toolbar), FALSE);
+    } else {
+      showControls();
+    }
   }
 
   void afterMove() {
@@ -90,8 +231,51 @@ struct Reader : std::enable_shared_from_this<Reader> {
   }
 
   void turn(int dir) {
-    if (!ready()) return;
-    if (dir > 0 ? engine.nextPage() : engine.prevPage()) afterMove();
+    if (!ready() || dragging) return;
+    er_page_view_complete(view, TRUE);  // a turn still animating snaps to its end first
+    if (!(dir > 0 ? engine.nextPage() : engine.prevPage())) return;
+    show(dir);
+    saveState();
+  }
+
+  // ---- finger-following touchpad swipe ----
+  void beginDrag(int dir) {
+    er_page_view_complete(view, TRUE);
+    if (!prefs_animations_on() || !(dir > 0 ? engine.nextPage() : engine.prevPage())) {
+      dragBlocked = true;
+      return;
+    }
+    GdkTexture* t = renderTexture();
+    er_page_view_begin(view, t, dir, static_cast<ErTurnStyle>(prefs().turnStyle));
+    g_object_unref(t);
+    dragging = true;
+    dragDir = dir;
+    dragProgress = 0;
+  }
+
+  void endDrag() {
+    if (!dragging) return;
+    dragging = false;
+    // Release speed along the drag direction (positive: still moving forward), over the last 120 ms.
+    // A pause before lifting gives zero, so only a real fling counts.
+    gint64 now = g_get_monotonic_time();
+    double speed = 0;
+    if (!samples.empty() && now - samples.back().first < 2 * kVelocityWindowUs) {
+      for (auto& s : samples) {
+        if (samples.back().first - s.first > kVelocityWindowUs) continue;
+        double dt = (samples.back().first - s.first) / 1e6;
+        if (dt > 0.005) speed = dragDir * (samples.back().second - s.second) / dt;
+        break;
+      }
+    }
+    samples.clear();
+    bool commit = speed < -kFlingSpeed ? false : (dragProgress >= kDragCommit || speed > kFlingSpeed);
+    if (!commit) {
+      if (dragDir > 0) engine.prevPage(); else engine.nextPage();  // back to where we were
+      updatePageLabel();
+    }
+    er_page_view_finish(view, commit);
+    if (commit) saveState();
   }
 
   void jumpToPage(int p) {
@@ -115,15 +299,21 @@ struct Reader : std::enable_shared_from_this<Reader> {
     if (idx == fontIdx) return;
     fontIdx = idx;
     if (store) store->setIntSetting("font_px", kFontLadder[fontIdx]);
-    want.font = kFontLadder[fontIdx] * scale;
+    er_page_view_set_max_column(view, columnCap());  // may report a new column size, which re-flows
+    want = makeWant(want.w, want.h);
     pump();
   }
 
   void pump();  // defined below: needs the task callbacks
 
-  // ---- table of contents ----
+  // ---- table of contents and bookmarks ----
+  void loadToc();
   void buildToc();
   void selectCurrentChapter();
+  void recomputeMarks();
+  void toggleBookmark();
+  void rebuildBookmarks();
+  std::string chapterForPage(int page);
 };
 
 struct Job {
@@ -138,16 +328,13 @@ void jobWorker(GTask* task, gpointer, gpointer data, GCancellable*) {
   Job* j = static_cast<Job*>(data);
   Reader& r = *j->r;
   if (j->first) {
-    er::EngineSettings s;
-    s.fontSizePx = j->want.font;
-    s.marginPx = j->want.margin;
-    j->ok = r.engine.open(r.path, j->want.w, j->want.h, s);
+    j->ok = r.engine.open(r.path, j->want.w, j->want.h, j->want.settings());
     if (j->ok) {
       r.engine.pageCount();  // forces whole-book layout here, not on the UI thread
       if (!j->startPos.empty()) r.engine.goToPosition(j->startPos);
     }
   } else {
-    r.engine.apply(j->want.w, j->want.h, j->want.font, j->want.margin);
+    r.engine.apply(j->want.w, j->want.h, j->want.settings());
     r.engine.pageCount();
   }
   g_task_return_boolean(task, TRUE);
@@ -174,10 +361,15 @@ void jobDone(GObject*, GAsyncResult*, gpointer data) {
   }
   r->applied = j->want;
   r->tocBuilt = false;  // page numbers in the TOC belong to the old layout
+  r->tocData = false;
   if (r->want != r->applied) { r->pump(); return; }
+  r->recomputeMarks();
   r->rerender();
   r->saveState();
-  if (adw_overlay_split_view_get_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(r->split))) r->buildToc();
+  if (adw_overlay_split_view_get_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(r->split))) {
+    r->buildToc();
+    r->rebuildBookmarks();
+  }
 }
 
 gboolean spinnerCb(gpointer data) {
@@ -205,15 +397,29 @@ void tocRowActivated(GtkListBox*, GtkListBoxRow* row, gpointer data) {
   if (!r->ready()) return;
   size_t i = static_cast<size_t>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "toc-index")));
   if (i >= r->toc.size()) return;
-  adw_overlay_split_view_set_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(r->split), FALSE);
-  if (r->engine.goToPosition(r->toc[i].position)) r->afterMove();
+  if (r->engine.goToPosition(r->toc[i].position)) r->afterMove();  // the sidebar stays docked
   gtk_widget_grab_focus(r->area);
+}
+
+void Reader::loadToc() {
+  if (!tocData) {
+    toc = engine.toc();
+    tocData = true;
+  }
+}
+
+std::string Reader::chapterForPage(int page) {
+  loadToc();
+  int idx = -1;
+  for (size_t i = 0; i < toc.size(); ++i)
+    if (toc[i].page <= page) idx = static_cast<int>(i);
+  return idx < 0 ? "" : toc[idx].title;
 }
 
 void Reader::buildToc() {
   if (!ready()) return;
   if (!tocBuilt) {
-    toc = engine.toc();
+    loadToc();
     gtk_list_box_remove_all(GTK_LIST_BOX(tocList));
     for (size_t i = 0; i < toc.size(); ++i) {
       GtkWidget* label = gtk_label_new(toc[i].title.c_str());
@@ -245,25 +451,102 @@ void Reader::selectCurrentChapter() {
   gtk_widget_grab_focus(GTK_WIDGET(row));  // scrolls it into view
 }
 
+// ---- bookmarks ----
+void Reader::recomputeMarks() {
+  marks.clear();
+  marksPage.clear();
+  markPages.clear();
+  if (!store || !opened) return;
+  marks = store->bookmarks(key);
+  for (auto& m : marks) {
+    int p = engine.pageOfPosition(m.position);
+    marksPage.push_back(p);
+    if (p >= 0) markPages.insert(p);
+  }
+}
+
+void Reader::toggleBookmark() {
+  if (!ready() || !store) return;
+  int cur = engine.currentPage();
+  if (markPages.count(cur)) {
+    for (size_t i = 0; i < marks.size(); ++i)
+      if (marksPage[i] == cur) store->removeBookmark(marks[i].id);
+  } else {
+    std::string snippet = engine.pageSnippet(90);
+    if (snippet.empty()) snippet = "Page " + std::to_string(cur + 1);  // an image-only page has no text
+    store->addBookmark(key, engine.position(), chapterForPage(cur), snippet);
+  }
+  recomputeMarks();
+  rerender();  // redraws the page with or without its ribbon
+  if (adw_overlay_split_view_get_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(split))) rebuildBookmarks();
+}
+
+void bookmarkDelete(GtkButton* b, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  int64_t id = static_cast<int64_t>(reinterpret_cast<intptr_t>(g_object_get_data(G_OBJECT(b), "bm-id")));
+  if (!r->ready() || !r->store) return;
+  r->store->removeBookmark(id);
+  r->recomputeMarks();
+  r->rerender();
+  r->rebuildBookmarks();
+}
+
+void bookmarkActivated(GtkListBox*, GtkListBoxRow* row, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  if (!r->ready()) return;
+  int64_t id = static_cast<int64_t>(reinterpret_cast<intptr_t>(g_object_get_data(G_OBJECT(row), "bm-id")));
+  for (auto& m : r->marks) {
+    if (m.id != id) continue;
+    if (r->engine.goToPosition(m.position)) r->afterMove();
+    break;
+  }
+  gtk_widget_grab_focus(r->area);
+}
+
+void Reader::rebuildBookmarks() {
+  if (!bmList) return;
+  gtk_list_box_remove_all(GTK_LIST_BOX(bmList));
+  std::vector<size_t> order(marks.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return marksPage[a] < marksPage[b]; });
+  for (size_t i : order) {
+    const er::Bookmark& m = marks[i];
+    GtkWidget* row = adw_action_row_new();
+    adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);  // book text may contain & or <
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), (m.chapter.empty() ? m.snippet : m.chapter).c_str());
+    if (!m.chapter.empty()) adw_action_row_set_subtitle(ADW_ACTION_ROW(row), m.snippet.c_str());
+    adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(row), 2);
+    adw_action_row_set_title_lines(ADW_ACTION_ROW(row), 1);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
+    GtkWidget* page = gtk_label_new(marksPage[i] >= 0 ? std::to_string(marksPage[i] + 1).c_str() : "");
+    gtk_widget_add_css_class(page, "dim-label");
+    gtk_widget_add_css_class(page, "numeric");
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), page);
+    GtkWidget* del = gtk_button_new_from_icon_name("user-trash-symbolic");
+    gtk_widget_add_css_class(del, "flat");
+    gtk_widget_set_valign(del, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(del, "Remove bookmark");
+    g_object_set_data(G_OBJECT(del), "bm-id", reinterpret_cast<gpointer>(static_cast<intptr_t>(m.id)));
+    g_signal_connect(del, "clicked", G_CALLBACK(bookmarkDelete), this);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), del);
+    g_object_set_data(G_OBJECT(row), "bm-id", reinterpret_cast<gpointer>(static_cast<intptr_t>(m.id)));
+    gtk_list_box_append(GTK_LIST_BOX(bmList), row);
+  }
+  gtk_stack_set_visible_child_name(GTK_STACK(bmStack), marks.empty() ? "empty" : "list");
+}
+
 void sidebarToggled(GObject*, GParamSpec*, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
   bool shown = adw_overlay_split_view_get_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(r->split));
-  if (shown) r->buildToc();
-  else gtk_widget_grab_focus(r->area);
+  if (shown) {
+    r->buildToc();
+    r->rebuildBookmarks();
+  } else {
+    gtk_widget_grab_focus(r->area);
+  }
 }
 
 // ---- drawing and sizing ----
-void drawCb(GtkDrawingArea*, cairo_t* cr, int, int, gpointer data) {
-  Reader* r = static_cast<Reader*>(data);
-  if (r->page.pixels.empty()) return;
-  cairo_surface_t* s = cairo_image_surface_create_for_data(r->page.pixels.data(), CAIRO_FORMAT_RGB24, r->page.width,
-                                                           r->page.height, r->page.stride);
-  cairo_surface_set_device_scale(s, r->scale, r->scale);
-  cairo_set_source_surface(cr, s, 0, 0);
-  cairo_paint(cr);
-  cairo_surface_destroy(s);
-}
-
 gboolean resizeTimerCb(gpointer data) {
   Reader* r = static_cast<Reader*>(data);
   r->resizeTimer = 0;
@@ -271,10 +554,10 @@ gboolean resizeTimerCb(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 
-void resizeCb(GtkDrawingArea* area, int w, int h, gpointer data) {
+void resizeCb(int w, int h, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
-  r->scale = gtk_widget_get_scale_factor(GTK_WIDGET(area));
-  r->want = {w * r->scale, h * r->scale, kFontLadder[r->fontIdx] * r->scale, kMarginPx * r->scale};
+  r->scale = gtk_widget_get_scale_factor(r->area);
+  r->want = r->makeWant(w * r->scale, h * r->scale);
   if (!r->opened && !r->busy) {
     r->pump();  // first open: no reason to wait
     return;
@@ -289,16 +572,32 @@ gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, g
   Reader* r = static_cast<Reader*>(data);
   AdwOverlaySplitView* split = ADW_OVERLAY_SPLIT_VIEW(r->split);
   bool ctrl = mods & GDK_CONTROL_MASK;
+  if (ctrl && key == GDK_KEY_comma) {
+    preferences_show(r->window, r->store);
+    return TRUE;
+  }
   if (ctrl && (key == GDK_KEY_t || key == GDK_KEY_T)) {
+    r->showControls();
     adw_overlay_split_view_set_show_sidebar(split, !adw_overlay_split_view_get_show_sidebar(split));
     return TRUE;
   }
-  if (adw_overlay_split_view_get_show_sidebar(split)) {
+  if (ctrl && (key == GDK_KEY_b || key == GDK_KEY_B)) {
+    if (r->ready()) r->toggleBookmark();
+    return TRUE;
+  }
+  // The sidebar stays docked while reading. While focus is inside it, the lists get the keys
+  // (arrows, Enter); Escape hands focus back to the page.
+  GtkWidget* focus = gtk_window_get_focus(GTK_WINDOW(r->window));
+  if (adw_overlay_split_view_get_show_sidebar(split) && focus && gtk_widget_is_ancestor(focus, r->side)) {
     if (key == GDK_KEY_Escape) {
-      adw_overlay_split_view_set_show_sidebar(split, FALSE);
+      gtk_widget_grab_focus(r->area);
       return TRUE;
     }
-    return FALSE;  // let the list handle arrows and Enter
+    return FALSE;
+  }
+  if (key == GDK_KEY_Escape) {  // the way to the controls for keyboard users
+    r->toggleControls();
+    return TRUE;
   }
   if (!r->ready()) return FALSE;
   if (ctrl) {
@@ -318,13 +617,20 @@ gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, g
   }
 }
 
-// Click the left third to go back, the right third to go forward. The middle is kept free for the
-// controls toggle (milestone 4).
+// Click the left third to go back, the right third to go forward, the middle to show or hide the controls.
 void clickCb(GtkGestureClick*, int, double x, double, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
   double w = gtk_widget_get_width(r->area);
   if (x < w / 3) r->turn(-1);
   else if (x > 2 * w / 3) r->turn(+1);
+  else r->toggleControls();
+}
+
+// Pointer near the top edge reveals the controls; any movement while they show keeps them up.
+void motionCb(GtkEventControllerMotion*, double, double y, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  if (r->controlsShown()) r->armHide();
+  else if (y < kTopZone) r->showControls();
 }
 
 // Mouse wheel: one turn per notch (with a short cooldown). Touchpad: one turn per flick, however
@@ -343,9 +649,28 @@ gboolean scrollCb(GtkEventControllerScroll* c, double dx, double dy, gpointer da
     }
     return TRUE;
   }
-  if (r->flickDone) return TRUE;
+  if (r->flickDone || r->dragBlocked) return TRUE;
   r->accX += dx;
   r->accY += dy;
+  gint64 nowUs = g_get_monotonic_time();
+  r->samples.emplace_back(nowUs, r->accX);
+  while (r->samples.size() > 2 && nowUs - r->samples.front().first > kVelocityWindowUs) r->samples.erase(r->samples.begin());
+  // A mostly horizontal swipe follows the fingers; the page turns when they lift past a third of the way.
+  if (!r->dragging && std::fabs(r->accX) > kDragStart && std::fabs(r->accX) > 1.5 * std::fabs(r->accY)) {
+    r->beginDrag(r->accX > 0 ? +1 : -1);
+    if (r->dragBlocked) {  // nothing to drag (animations off, or at the end of the book): plain flick
+      r->dragBlocked = false;
+      r->flickDone = true;
+      r->turn(r->accX > 0 ? +1 : -1);
+      return TRUE;
+    }
+  }
+  if (r->dragging) {
+    double w = std::max(1, gtk_widget_get_width(r->area));
+    r->dragProgress = std::clamp(r->dragDir * r->accX / (w * kDragFull), 0.0, 1.0);
+    er_page_view_set_progress(r->view, r->dragProgress);
+    return TRUE;
+  }
   double a = std::fabs(r->accX) > std::fabs(r->accY) ? r->accX : r->accY;
   if (std::fabs(a) >= kFlickThreshold) {
     r->flickDone = true;
@@ -356,8 +681,11 @@ gboolean scrollCb(GtkEventControllerScroll* c, double dx, double dy, gpointer da
 
 void scrollEndCb(GtkEventControllerScroll*, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
+  r->endDrag();
+  r->samples.clear();
   r->accX = r->accY = 0;
   r->flickDone = false;
+  r->dragBlocked = false;
 }
 
 // Touch screens: a quick horizontal swipe.
@@ -374,6 +702,7 @@ void windowDestroyed(GtkWidget*, gpointer data) {
   if (it != g_windows.end() && it->second == r->window) g_windows.erase(it);
   if (r->resizeTimer) { g_source_remove(r->resizeTimer); r->resizeTimer = 0; }
   if (r->spinnerTimer) { g_source_remove(r->spinnerTimer); r->spinnerTimer = 0; }
+  if (r->hideTimer) { g_source_remove(r->hideTimer); r->hideTimer = 0; }
 }
 
 GtkWidget* centeredStatus(const char* icon, const char* title, const char* desc, bool spinner) {
@@ -424,12 +753,11 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
 
   // Page area, with "opening" and "error" pages laid over it. The area stays mapped so it gets
   // its size (and the first layout can start) while the "opening" page is showing.
-  r->area = gtk_drawing_area_new();
-  gtk_widget_set_hexpand(r->area, TRUE);
-  gtk_widget_set_vexpand(r->area, TRUE);
-  gtk_widget_set_focusable(r->area, TRUE);
-  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(r->area), drawCb, r.get(), nullptr);
-  g_signal_connect(r->area, "resize", G_CALLBACK(resizeCb), r.get());
+  r->area = er_page_view_new();
+  r->view = ER_PAGE_VIEW(r->area);
+  er_page_view_set_background(r->view, prefs_theme_colors().background);
+  er_page_view_set_max_column(r->view, r->columnCap());
+  er_page_view_set_resize_callback(r->view, resizeCb, r.get());
 
   r->loading = centeredStatus(nullptr, "Opening…", nullptr, true);
   r->errorPage = centeredStatus("dialog-error-symbolic", "Could not open this book",
@@ -446,35 +774,85 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   gtk_button_set_icon_name(GTK_BUTTON(tocButton), "sidebar-show-symbolic");
   gtk_widget_set_tooltip_text(tocButton, "Contents (Ctrl+T)");
   adw_header_bar_pack_start(ADW_HEADER_BAR(header), tocButton);
+  r->bmButton = gtk_toggle_button_new();
+  gtk_button_set_icon_name(GTK_BUTTON(r->bmButton), "bookmark-new-symbolic");
+  gtk_widget_set_tooltip_text(r->bmButton, "Bookmark this page (Ctrl+B)");
+  g_signal_connect(r->bmButton, "toggled", G_CALLBACK(+[](GtkToggleButton*, gpointer d) {
+    Reader* k = static_cast<Reader*>(d);
+    if (!k->updatingBm) k->toggleBookmark();
+  }), r.get());
+  adw_header_bar_pack_start(ADW_HEADER_BAR(header), r->bmButton);
   r->title = ADW_WINDOW_TITLE(adw_window_title_new("Pagewren", ""));
   adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), GTK_WIDGET(r->title));
   r->pageLabel = gtk_label_new("");
   gtk_widget_add_css_class(r->pageLabel, "dim-label");
   gtk_widget_add_css_class(r->pageLabel, "numeric");
   adw_header_bar_pack_end(ADW_HEADER_BAR(header), r->pageLabel);
+  GtkWidget* prefsButton = gtk_button_new_from_icon_name("preferences-system-symbolic");
+  gtk_widget_set_tooltip_text(prefsButton, "Preferences (Ctrl+,)");
+  g_signal_connect_swapped(prefsButton, "clicked", G_CALLBACK(+[](gpointer d) {
+    Reader* k = static_cast<Reader*>(d);
+    preferences_show(k->window, k->store);
+  }), r.get());
+  adw_header_bar_pack_end(ADW_HEADER_BAR(header), prefsButton);
+  // The header floats over the page and hides while reading. The page keeps its size either way
+  // (a resize would mean re-laying out the whole book).
+  GtkEventController* headerMotion = gtk_event_controller_motion_new();
+  g_signal_connect_swapped(headerMotion, "enter", G_CALLBACK(+[](gpointer d) { Reader* k = static_cast<Reader*>(d); k->overHeader = true; }), r.get());
+  g_signal_connect_swapped(headerMotion, "leave", G_CALLBACK(+[](gpointer d) { Reader* k = static_cast<Reader*>(d); k->overHeader = false; k->armHide(); }), r.get());
+  gtk_widget_add_controller(header, headerMotion);
   GtkWidget* content = adw_toolbar_view_new();
+  r->toolbar = content;
+  adw_toolbar_view_set_extend_content_to_top_edge(ADW_TOOLBAR_VIEW(content), TRUE);
+  adw_toolbar_view_set_top_bar_style(ADW_TOOLBAR_VIEW(content), ADW_TOOLBAR_RAISED);
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(content), header);
   adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(content), overlay);
 
-  // Sidebar. Collapsed (overlay) mode on purpose: showing it must not resize the page, because a
-  // resize means re-laying out the whole book.
+  // Sidebar: docked, not an overlay, with Contents and Bookmarks tabs. Opening it narrows the area
+  // beside it; the page is a capped, centred column, so in any window wide enough for both the
+  // column just shifts and nothing is re-laid out.
   r->tocList = gtk_list_box_new();
   gtk_widget_add_css_class(r->tocList, "navigation-sidebar");
   g_signal_connect(r->tocList, "row-activated", G_CALLBACK(tocRowActivated), r.get());
-  GtkWidget* scroller = gtk_scrolled_window_new();
-  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), r->tocList);
-  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  GtkWidget* tocScroller = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(tocScroller), r->tocList);
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(tocScroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+
+  r->bmList = gtk_list_box_new();
+  gtk_widget_add_css_class(r->bmList, "navigation-sidebar");
+  g_signal_connect(r->bmList, "row-activated", G_CALLBACK(bookmarkActivated), r.get());
+  GtkWidget* bmScroller = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(bmScroller), r->bmList);
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(bmScroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  GtkWidget* bmEmpty = adw_status_page_new();
+  adw_status_page_set_icon_name(ADW_STATUS_PAGE(bmEmpty), "user-bookmarks-symbolic");
+  adw_status_page_set_title(ADW_STATUS_PAGE(bmEmpty), "No bookmarks");
+  adw_status_page_set_description(ADW_STATUS_PAGE(bmEmpty), "Press Ctrl+B to bookmark this page.");
+  gtk_widget_add_css_class(bmEmpty, "compact");
+  r->bmStack = gtk_stack_new();
+  gtk_stack_add_named(GTK_STACK(r->bmStack), bmEmpty, "empty");
+  gtk_stack_add_named(GTK_STACK(r->bmStack), bmScroller, "list");
+
+  AdwViewStack* tabs = ADW_VIEW_STACK(adw_view_stack_new());
+  adw_view_stack_add_titled_with_icon(tabs, tocScroller, "contents", "Contents", "view-list-symbolic");
+  adw_view_stack_add_titled_with_icon(tabs, r->bmStack, "bookmarks", "Bookmarks", "user-bookmarks-symbolic");
+  r->sideStack = GTK_WIDGET(tabs);
+  GtkWidget* switcher = adw_view_switcher_new();
+  adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(switcher), tabs);
+  adw_view_switcher_set_policy(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_SWITCHER_POLICY_WIDE);
   GtkWidget* sideHeader = adw_header_bar_new();
-  adw_header_bar_set_title_widget(ADW_HEADER_BAR(sideHeader), adw_window_title_new("Contents", ""));
-  GtkWidget* side = adw_toolbar_view_new();
-  adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(side), sideHeader);
-  adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(side), scroller);
+  adw_header_bar_set_title_widget(ADW_HEADER_BAR(sideHeader), switcher);
+  adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(sideHeader), FALSE);
+  r->side = adw_toolbar_view_new();
+  adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(r->side), sideHeader);
+  adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(r->side), r->sideStack);
 
   r->split = adw_overlay_split_view_new();
-  adw_overlay_split_view_set_collapsed(ADW_OVERLAY_SPLIT_VIEW(r->split), TRUE);
-  adw_overlay_split_view_set_sidebar(ADW_OVERLAY_SPLIT_VIEW(r->split), side);
+  adw_overlay_split_view_set_collapsed(ADW_OVERLAY_SPLIT_VIEW(r->split), FALSE);
+  adw_overlay_split_view_set_sidebar(ADW_OVERLAY_SPLIT_VIEW(r->split), r->side);
   adw_overlay_split_view_set_content(ADW_OVERLAY_SPLIT_VIEW(r->split), content);
-  adw_overlay_split_view_set_max_sidebar_width(ADW_OVERLAY_SPLIT_VIEW(r->split), 360);
+  adw_overlay_split_view_set_min_sidebar_width(ADW_OVERLAY_SPLIT_VIEW(r->split), 300);
+  adw_overlay_split_view_set_max_sidebar_width(ADW_OVERLAY_SPLIT_VIEW(r->split), 340);
   g_object_bind_property(tocButton, "active", r->split, "show-sidebar", static_cast<GBindingFlags>(G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE));
   g_signal_connect(r->split, "notify::show-sidebar", G_CALLBACK(sidebarToggled), r.get());
   adw_application_window_set_content(ADW_APPLICATION_WINDOW(r->window), r->split);
@@ -487,6 +865,9 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
   g_signal_connect(click, "released", G_CALLBACK(clickCb), r.get());
   gtk_widget_add_controller(r->area, GTK_EVENT_CONTROLLER(click));
+  GtkEventController* motion = gtk_event_controller_motion_new();
+  g_signal_connect(motion, "motion", G_CALLBACK(motionCb), r.get());
+  gtk_widget_add_controller(r->area, motion);
   GtkEventController* scroll = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
   g_signal_connect(scroll, "scroll", G_CALLBACK(scrollCb), r.get());
   g_signal_connect(scroll, "scroll-end", G_CALLBACK(scrollEndCb), r.get());
@@ -504,5 +885,13 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   g_windows[r->key] = r->window;
   gtk_window_present(GTK_WINDOW(r->window));
   gtk_widget_grab_focus(r->area);
+  r->showControls();  // visible for a few seconds so people see them, then they hide
   return r->window;
+}
+
+void reader_prefs_changed() {
+  for (auto& entry : g_windows) {
+    auto* sp = static_cast<std::shared_ptr<Reader>*>(g_object_get_data(G_OBJECT(entry.second), "reader"));
+    if (sp) (*sp)->prefsChanged();
+  }
 }

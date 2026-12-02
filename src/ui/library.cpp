@@ -11,9 +11,11 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "engine.h"
+#include "prefs.h"
 #include "reader.h"
 #include "store.h"
 
@@ -69,6 +71,7 @@ struct ImportJob {
   // results, filled by the worker
   std::string hash, title, author, error;
   bool copied = false;  // the worker created the copy (so it may delete it again)
+  bool openAfter = false;  // open the library copy in a reader once it is in the library
 };
 
 struct Library : std::enable_shared_from_this<Library> {
@@ -81,6 +84,7 @@ struct Library : std::enable_shared_from_this<Library> {
   std::unordered_map<std::string, size_t> index;  // id string -> position in entries
   bool closed = false, importing = false;
   std::deque<std::string> queue;
+  std::unordered_set<std::string> openAfter;  // source paths to open in a reader after import
   Summary summary;
 
   const er::LibraryEntry* find(const char* id) const {
@@ -182,14 +186,17 @@ void importDone(GObject*, GAsyncResult*, gpointer data) {
   if (lib->closed) return;
   std::string name = std::filesystem::path(j->src).filename().string();
   Summary& s = lib->summary;
+  bool inLibrary = false;
   if (!j->error.empty()) {
     s.failed.push_back(name + ": " + j->error);
   } else if (lib->store->libraryEntryByHash(j->hash)) {
     ++s.duplicates;
     s.lastTitle = j->title;
+    inLibrary = true;
   } else if (lib->store->addLibraryEntry(j->hash, j->title, j->author)) {
     ++s.added;
     s.lastTitle = j->title;
+    inLibrary = true;
   } else {
     std::error_code ignore;
     if (j->copied) {
@@ -199,6 +206,7 @@ void importDone(GObject*, GAsyncResult*, gpointer data) {
     s.failed.push_back(name + ": the library database could not be updated");
   }
   lib->importing = false;
+  if (inLibrary && j->openAfter) reader_window_open(lib->app, lib->store->bookFilePath(j->hash), lib->store);
   lib->startNext();
 }
 
@@ -211,8 +219,9 @@ void Library::startNext() {
   importing = true;
   gtk_widget_set_visible(spinner, TRUE);
   gtk_spinner_set_spinning(GTK_SPINNER(spinner), TRUE);
-  ImportJob* j = new ImportJob{shared_from_this(), queue.front(), "", "", "", "", false};
+  ImportJob* j = new ImportJob{shared_from_this(), queue.front(), "", "", "", "", false, false};
   queue.pop_front();
+  j->openAfter = openAfter.erase(j->src) > 0;
   GTask* t = g_task_new(nullptr, nullptr, importDone, j);
   g_task_set_task_data(t, j, [](gpointer p) { delete static_cast<ImportJob*>(p); });
   g_task_run_in_thread(t, importWorker);
@@ -513,6 +522,10 @@ gboolean libraryKey(GtkEventControllerKey*, guint key, guint, GdkModifierType mo
     chooseFiles(lib);
     return TRUE;
   }
+  if ((mods & GDK_CONTROL_MASK) && key == GDK_KEY_comma) {
+    preferences_show(lib->window, lib->store);
+    return TRUE;
+  }
   if (key == GDK_KEY_Delete || key == GDK_KEY_KP_Delete) {
     guint pos = gtk_single_selection_get_selected(lib->selection);
     if (pos == GTK_INVALID_LIST_POSITION) return FALSE;
@@ -546,6 +559,14 @@ void windowDestroyed(GtkWidget*, gpointer data) {
 }
 
 }  // namespace
+
+void library_add_and_open(GtkApplication* app, er::Store* store, const std::vector<std::string>& files) {
+  library_window_show(app, store);
+  auto* sp = static_cast<std::shared_ptr<Library>*>(g_object_get_data(G_OBJECT(g_window), "library"));
+  if (!sp) return;
+  for (auto& f : files) (*sp)->openAfter.insert(f);
+  (*sp)->addFiles(files);
+}
 
 void library_window_show(GtkApplication* app, er::Store* store) {
   if (g_window) {
@@ -588,6 +609,13 @@ void library_window_show(GtkApplication* app, er::Store* store) {
   gtk_widget_set_tooltip_text(add, "Add Books (Ctrl+O)");
   g_signal_connect_swapped(add, "clicked", G_CALLBACK(+[](gpointer d) { chooseFiles(static_cast<Library*>(d)); }), lib.get());
   adw_header_bar_pack_start(ADW_HEADER_BAR(header), add);
+  GtkWidget* prefsButton = gtk_button_new_from_icon_name("preferences-system-symbolic");
+  gtk_widget_set_tooltip_text(prefsButton, "Preferences (Ctrl+,)");
+  g_signal_connect_swapped(prefsButton, "clicked", G_CALLBACK(+[](gpointer d) {
+    Library* l = static_cast<Library*>(d);
+    preferences_show(l->window, l->store);
+  }), lib.get());
+  adw_header_bar_pack_end(ADW_HEADER_BAR(header), prefsButton);
   lib->spinner = gtk_spinner_new();
   gtk_widget_set_visible(lib->spinner, FALSE);
   gtk_widget_set_tooltip_text(lib->spinner, "Adding books…");

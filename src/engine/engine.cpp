@@ -29,7 +29,8 @@ Globals& globals() {
 }
 
 // Register one family's regular/bold, roman/italic files with crengine; return how many are usable.
-int registerFamily(const std::string& family) {
+// `face` (optional) receives the real family name fontconfig matched, which is the name crengine knows.
+int registerFamily(const std::string& family, std::string* face = nullptr) {
   Globals& g = globals();
   if (!FcInit()) return 0;
   int added = 0;
@@ -47,6 +48,9 @@ int registerFamily(const std::string& family) {
       FcPattern* match = FcFontMatch(nullptr, pat, &res);
       FcChar8* file = nullptr;
       if (match && FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch) {
+        FcChar8* fam = nullptr;
+        if (face && face->empty() && FcPatternGetString(match, FC_FAMILY, 0, &fam) == FcResultMatch)
+          *face = reinterpret_cast<const char*>(fam);
         std::string path(reinterpret_cast<const char*>(file));
         // Count fonts already registered by an earlier open too, or a second book would report "no font".
         if (!g.registered.insert(path).second) ++added;
@@ -73,13 +77,33 @@ std::string readFile(const std::string& path) {
   return ss.str();
 }
 
+// Installed builds have the stylesheet in <datadir>/pagewren; a build tree does
+// not, so fall back to the crengine checkout. First directory that has it wins.
+std::string stylesheetDirectory() {
+  for (const char* dir : {ER_CSS_DIR, ER_CSS_DIR_SOURCE}) {
+    std::ifstream in(std::string(dir) + "/epub.css");
+    if (in.good()) return dir;
+  }
+  return ER_CSS_DIR;
+}
+
 std::string toUtf8(const lString32& s) { return UnicodeToUtf8(s).c_str(); }
+
+// The stylesheet crengine applies under the book's own CSS.
+std::string styleSheetFor(const std::string& base, const EngineSettings& s, const std::string& face) {
+  std::string css = base;
+  if (s.justify) css += "\nbody, p, div { text-align: justify; }\n";
+  if (s.forceFont && !face.empty()) css += "\nbody, body * { font-family: \"" + face + "\" !important; }\n";
+  return css;
+}
 
 }  // namespace
 
 struct Engine::Impl {
   std::unique_ptr<LVDocView> view;
-  int w = 0, h = 0, fontPx = 0, marginPx = 0;
+  int w = 0, h = 0;
+  EngineSettings cur;
+  std::string baseCss, face;
   bool stale = true;  // layout out of date (new document or new viewport)
   void ensureLayout() {
     if (view && stale) { view->Render(); stale = false; }
@@ -92,28 +116,35 @@ Engine::~Engine() = default;
 bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s) {
   ER_LOCK;
   if (!globals().ok) return false;
-  if (registerFamily(s.fontFamily) == 0 && registerFamily("serif") == 0) {
-    std::fprintf(stderr, "engine: no usable font found\n");
-    return false;
+  std::string face;
+  if (registerFamily(s.fontFamily, &face) == 0) {
+    face.clear();
+    if (registerFamily("serif", &face) == 0) {
+      std::fprintf(stderr, "engine: no usable font found\n");
+      return false;
+    }
   }
   auto view = std::make_unique<LVDocView>(32, true);
   view->setViewMode(DVM_PAGES, 1);
   view->setPageHeaderInfo(0);  // no header/status line: the UI owns all chrome
   view->setPageMargins(lvRect(s.marginPx, s.marginPx, s.marginPx, s.marginPx));
-  view->setDefaultFontFace(lString8(s.fontFamily.c_str()));
+  view->setDefaultFontFace(lString8(face.c_str()));
   view->setFontSize(s.fontSizePx);
   view->setTextColor(s.textColor);
   view->setBackgroundColor(s.backgroundColor);
-  std::string css = readFile(std::string(ER_CSS_DIR) + "/epub.css");
-  if (css.empty()) std::fprintf(stderr, "engine: warning: epub.css not found in %s\n", ER_CSS_DIR);
-  view->setStyleSheet(lString8(css.c_str()));
+  view->setDefaultInterlineSpace(s.lineSpacingPct);
+  std::string cssDir = stylesheetDirectory();
+  std::string css = readFile(cssDir + "/epub.css");
+  if (css.empty()) std::fprintf(stderr, "engine: warning: epub.css not found in %s\n", cssDir.c_str());
+  impl_->baseCss = css;
+  impl_->face = face;
+  view->setStyleSheet(lString8(styleSheetFor(css, s, face).c_str()));
   view->Resize(w, h);
   if (!view->LoadDocument(path.c_str())) return false;
   impl_->view = std::move(view);
   impl_->w = w;
   impl_->h = h;
-  impl_->fontPx = s.fontSizePx;
-  impl_->marginPx = s.marginPx;
+  impl_->cur = s;
   impl_->stale = true;
   return true;
 }
@@ -129,23 +160,42 @@ void Engine::resize(int w, int h) {
   impl_->view->Resize(w, h);
 }
 
-void Engine::apply(int w, int h, int fontSizePx, int marginPx) {
+void Engine::apply(int w, int h, const EngineSettings& s) {
   ER_LOCK;
   Impl& I = *impl_;
   if (!I.view) return;
-  if (w == I.w && h == I.h && fontSizePx == I.fontPx && marginPx == I.marginPx) return;
+  const EngineSettings& c = I.cur;
+  bool same = w == I.w && h == I.h && s.fontFamily == c.fontFamily && s.fontSizePx == c.fontSizePx &&
+              s.marginPx == c.marginPx && s.textColor == c.textColor && s.backgroundColor == c.backgroundColor &&
+              s.lineSpacingPct == c.lineSpacingPct && s.justify == c.justify && s.forceFont == c.forceFont;
+  if (same) return;
   ldomXPointer here;
   if (!I.stale) here = I.view->getBookmark();  // a stale layout has no meaningful position yet
-  if (fontSizePx != I.fontPx) I.view->setFontSize(fontSizePx);
-  if (marginPx != I.marginPx) I.view->setPageMargins(lvRect(marginPx, marginPx, marginPx, marginPx));
+  EngineSettings stored = s;
+  if (s.fontFamily != c.fontFamily) {
+    std::string face;
+    if (registerFamily(s.fontFamily, &face) > 0) {
+      I.view->setDefaultFontFace(lString8(face.c_str()));
+      I.face = face;
+    } else {
+      stored.fontFamily = c.fontFamily;  // not installed: keep the current font
+    }
+  }
+  if (s.fontSizePx != c.fontSizePx) I.view->setFontSize(s.fontSizePx);
+  if (s.marginPx != c.marginPx) I.view->setPageMargins(lvRect(s.marginPx, s.marginPx, s.marginPx, s.marginPx));
+  if (s.lineSpacingPct != c.lineSpacingPct) I.view->setDefaultInterlineSpace(s.lineSpacingPct);
+  if (s.justify != c.justify || s.forceFont != c.forceFont || s.fontFamily != c.fontFamily)
+    I.view->setStyleSheet(lString8(styleSheetFor(I.baseCss, stored, I.face).c_str()));
+  if (s.textColor != c.textColor) I.view->setTextColor(s.textColor);
+  if (s.backgroundColor != c.backgroundColor) I.view->setBackgroundColor(s.backgroundColor);
   if (w != I.w || h != I.h) I.view->Resize(w, h);
   I.w = w;
   I.h = h;
-  I.fontPx = fontSizePx;
-  I.marginPx = marginPx;
+  I.cur = stored;
   I.stale = true;
   I.ensureLayout();
   if (!here.isNull()) I.view->goToBookmark(here);
+  I.view->getCurPage();  // settle crengine's pending position now, or it would override the next goToPage
 }
 
 int Engine::pageCount() {
@@ -215,6 +265,39 @@ void Engine::goToPage(int page) {
   impl_->ensureLayout();
   int last = impl_->view->getPageCount() - 1;
   impl_->view->goToPage(std::max(0, std::min(page, last)));
+}
+
+int Engine::pageOfPosition(const std::string& position) {
+  ER_LOCK;
+  if (!impl_->view || position.empty()) return -1;
+  impl_->ensureLayout();
+  ldomXPointer p = impl_->view->getDocument()->createXPointer(Utf8ToUnicode(lString8(position.c_str())));
+  if (p.isNull()) return -1;
+  return impl_->view->getBookmarkPage(p);
+}
+
+std::string Engine::pageSnippet(int maxChars) {
+  ER_LOCK;
+  if (!impl_->view || maxChars <= 0) return "";
+  impl_->ensureLayout();
+  lString32 text = impl_->view->getPageText(false);
+  lString32 out;
+  bool space = true;  // swallow leading whitespace
+  for (int i = 0; i < text.length() && out.length() < maxChars; ++i) {
+    lChar32 c = text[i];
+    bool ws = c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 0x00A0;
+    if (ws) {
+      if (!space) out << lChar32(' ');
+      space = true;
+    } else {
+      out << c;
+      space = false;
+    }
+  }
+  std::string s = toUtf8(out);
+  while (!s.empty() && s.back() == ' ') s.pop_back();
+  if (out.length() >= maxChars) s += "…";
+  return s;
 }
 
 std::vector<TocEntry> Engine::toc() {
