@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Public engine interface. Must not expose crengine types.
+//
+// Threading: an Engine may be used from one thread at a time, and may move between threads
+// (open on a worker, then use on the UI thread). crengine's font manager is process-global, so
+// every call also takes a process-wide lock: a long layout in one window delays calls from others.
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -12,6 +16,14 @@ namespace er {
 struct PageImage {
   int width = 0, height = 0, stride = 0;
   std::vector<uint8_t> pixels;
+};
+
+// One table-of-contents entry. level is 0 for top-level chapters.
+struct TocEntry {
+  std::string title;
+  int level = 0;
+  int page = 0;          // 0-based page in the current layout; changes when the layout changes
+  std::string position;  // pass to goToPosition()
 };
 
 struct EngineSettings {
@@ -36,11 +48,22 @@ class Engine {
   // Re-layout for a new viewport (layout is lazy: cost is paid on the next query/render).
   void resize(int w, int h);
 
+  // Change viewport, text size and margin together, lay out now, and stay at the same place in
+  // the text. Whole-book layout: seconds on very large books, so call it off the UI thread.
+  void apply(int w, int h, int fontSizePx, int marginPx);
+
   int pageCount();    // triggers layout if needed
   int currentPage();  // 0-based
   bool nextPage();    // false at the end
   bool prevPage();    // false at the start
   void render(PageImage& out);  // current page
+
+  // Position as an opaque string that stays valid across re-layouts (unlike a page number).
+  std::string position();
+  bool goToPosition(const std::string& position);  // false if the string is not valid for this book
+  void goToPage(int page);                         // clamped to the valid range
+
+  std::vector<TocEntry> toc();  // empty if the book has no table of contents
 
   std::string title() const;
   std::string author() const;
