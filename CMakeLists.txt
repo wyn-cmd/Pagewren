@@ -19,6 +19,7 @@ add_subdirectory(third_party/crengine EXCLUDE_FROM_ALL)
 # crengine generates crsetup.h into its build dir but only exposes it PRIVATE.
 target_include_directories(crengine PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/third_party/crengine)
 
+enable_testing()
 add_subdirectory(src/core)
 add_subdirectory(src/engine)
 add_subdirectory(src/ui)
