@@ -348,8 +348,8 @@ bool fillRange(ldomXRange& r, er::TextRange& out) {
 namespace {
 
 // The word under a window point. A strict lookup needs the point to be on text; a lenient one also accepts
-// margins and gaps (the nearest text). A drag end wants the lenient one; where that lands on something that
-// is not text (a picture), the strict one is tried before giving up.
+// margins and gaps (the nearest text). A drag end tries the lenient one first and falls back to the strict
+// one if that finds no word.
 bool wordRangeAt(LVDocView* view, int x, int y, bool lenientFirst, ldomXRange& word) {
   for (int pass = 0; pass < 2; ++pass) {
     bool strict = lenientFirst ? pass == 1 : pass == 0;
