@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // er-dump book.epub page out.png [width height fontpx]
 // Renders one page (1-based) to a PNG and prints layout/render timings. For tests and benchmarks.
 #include <cairo.h>
