@@ -5,7 +5,6 @@ Maintainer: Pagewren contributors <wyn-cmd@users.noreply.github.com>
 Build-Depends:
  debhelper-compat (= 13),
  cmake (>= 3.20),
- ninja-build,
  pkg-config,
  libgtk-4-dev,
  libadwaita-1-dev,

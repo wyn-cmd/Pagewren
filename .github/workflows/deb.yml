@@ -46,7 +46,7 @@ jobs:
       - name: Install build dependencies
         run: |
           apt-get install -y --no-install-recommends \
-            build-essential debhelper fakeroot cmake ninja-build pkg-config \
+            build-essential debhelper fakeroot cmake pkg-config \
             libgtk-4-dev libadwaita-1-dev libsqlite3-dev libfreetype-dev \
             libfribidi-dev libharfbuzz-dev libfontconfig-dev zlib1g-dev \
             libpng-dev libjpeg-dev libunibreak-dev libwebp-dev \
