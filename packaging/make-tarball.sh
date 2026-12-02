@@ -27,9 +27,15 @@ if [ -n "$(git submodule status --recursive | grep -E '^[+-]' || true)" ]; then
   exit 1
 fi
 
-{
-  git archive --format=tar --prefix="$name/" HEAD
-  git -C third_party/crengine archive --format=tar --prefix="$name/third_party/crengine/" HEAD
-} | gzip -9n > "$out"
+# Two tar streams cannot simply be concatenated: tar stops at the first
+# end-of-archive marker. Build them separately and merge with tar -A.
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+git archive --format=tar --prefix="$name/" HEAD > "$tmpdir/main.tar"
+git -C third_party/crengine archive --format=tar \
+  --prefix="$name/third_party/crengine/" HEAD > "$tmpdir/crengine.tar"
+tar -Af "$tmpdir/main.tar" "$tmpdir/crengine.tar"
+gzip -9n -c "$tmpdir/main.tar" > "$out"
 
 echo "wrote $out"
