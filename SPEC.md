@@ -46,7 +46,7 @@ Pagewren is a lightweight, battery-efficient EPUB reader for Linux, with a smoot
 - Rendering engine: crengine (the C++ engine used by Cool Reader and KOReader) for EPUB parsing and layout. Use it as a library, not as a separate process.
 - Build system: CMake (Assumption).
 - Single instance: the app is a unique GApplication. Opening a second book from the command line or file manager opens a new window in the running process, which shares GTK state and heap instead of starting another process.
-- Packaging: RPM (Fedora and openSUSE) and DEB (Debian and Ubuntu), with runtime dependencies declared in each package: gtk4, libadwaita (optional), and crengine if it is packaged separately, otherwise vendored.
+- Packaging: RPM (Fedora and openSUSE) and DEB (Debian and Ubuntu), with runtime dependencies declared in each package. crengine is vendored and linked statically, so packages depend only on system libraries (see section 9, question 2).
 - Flatpak is a secondary option for distribution to other distributions (Assumption, to decide later).
 
 ### Dependency notes
@@ -91,13 +91,14 @@ Three layers:
 2. Reader core: pagination, page turns, position saving, table of contents.
 3. Library: cover grid, add books, reading progress.
 4. Animation and polish: page-turn animation (including touchpad-driven; a setting, on by default, off when GNOME reduce-motion is set), themes, dark mode, controls auto-hide.
-5. Packaging: RPM and DEB builds with declared dependencies, tested on Fedora 45 and one Debian-based system.
-6. Measurement: run the battery and performance checks in section 6 and record the results in this file.
+5. Bookmarks: add (Ctrl+B), list and jump, stored per book in the database, with a marker on the page. Added 2026-12-02: bookmarks are in v1 scope (section 3) but were not assigned to a milestone.
+6. Packaging: RPM and DEB builds with declared dependencies, tested on Fedora 45 and one Debian-based system.
+7. Measurement: run the battery and performance checks in section 6 and record the results in this file.
 
 ## 9. Open questions
 
 1. Is crengine's licence compatible with the distribution plan? Checked 2026-12-02 against third_party/crengine at a459d92: crengine's own code is GPL-2.0-or-later (README.TXT says "GPL version 2"; source headers say "GNU General Public License", some add "version 2 or any later"). Linking it makes the combined reader GPL; it cannot be closed-source. Vendored thirdparty/ code has its own licences (UnRAR is freeware with a no-recreate-RAR clause; chmlib is LGPL-2.1; antiword is GPL; libpng, zlib, freetype, libjpeg and sqlite are permissive or public domain) and CMake currently disables antiword and chmlib. Not legal advice; confirm the per-file headers before shipping. Resolved for open-source distribution under GPL: crengine's headers point at a GPL-2.0-or-later COPYING, antiword is GPL-2.0-or-later and chmlib LGPL-2.1-or-later, so a GPL-3.0-or-later combined work is permissible. gtk4 and libadwaita are LGPL.
-2. Will crengine be vendored or packaged separately for RPM and DEB?
+2. Resolved 2026-12-02: crengine is vendored and statically linked into the Pagewren binary, built from third_party/crengine. Packages depend on system gtk4, libadwaita, sqlite, fontconfig, freetype, harfbuzz, fribidi, zlib, libpng, libjpeg, libwebp, libunibreak, libutf8proc and xxhash (the rpm/deb generators derive this list from the binary). crengine's optional features are pinned in CMakeLists.txt so builds do not pick up md4c, zstd, LunaSVG, chmlib or antiword by accident. This is broader than the earlier "gtk4, libadwaita, sqlite and fontconfig" assumption; packaging notes are in section 17. Assumption, not yet verified: Fedora and Debian do not package crengine. Cost accepted: crengine fixes reach users only when Pagewren is rebuilt and released.
 3. Resolved 2026-12-02: open source under GPL-3.0-or-later (see question 1). Full text in LICENSE, SPDX identifiers in the source files.
 4. Should the reading view support fixed-layout EPUB in a later version?
 5. Target minimum GNOME or GTK4 version? (Affects which libadwaita APIs can be used.)
@@ -125,12 +126,22 @@ Three layers:
 - 0.4: Persistence is SQLite (`$XDG_DATA_HOME/pagewren/pagewren.db`, WAL mode, schema version in `PRAGMA user_version`), used by the core layer only.
 - 0.4: Reading position is stored as an engine position string (crengine XPointer), not a page number, so it survives text-size and window-size changes. Saved on every page turn and chapter jump.
 - 0.4: Whole-book layout runs on a worker thread with an "Opening…" state (see section 6). Showing the saved page first while laying out in the background was rejected as too complex for the gain.
-- 0.4: The table of contents is a sidebar in overlay mode (it never resizes the page, because a resize forces a re-layout). Ctrl+T or the header button toggles it.
+- 0.4: The table of contents is a sidebar in overlay mode (it never resizes the page, because a resize forces a re-layout). Ctrl+T or the header button toggles it. Superseded by decision 0.7: the sidebar is now docked.
 - 0.4: Text size (Ctrl+plus, Ctrl+minus, Ctrl+0) is part of milestone 2, stored globally. Other text settings and themes stay in milestone 4.
 - 0.5: Adding a book copies the EPUB into the library (`$XDG_DATA_HOME/pagewren/books/<hash>.epub`); the original is never touched or watched. Removing a book from the library (with confirmation) deletes the copy, its cover thumbnail, its reading position and its library row. The same file added twice is detected by content hash and not duplicated.
 - 0.5: Library metadata and a cover thumbnail (PNG, at most 300 x 450, in `covers/<hash>.png`) are read once at import and stored; the grid never opens a book to draw itself. The grid recycles its widgets, so only visible covers are decoded.
-- 0.5: Opening a book from the command line or file manager reads it in place and does not add it to the library (assumption, confirm). Schema version is now 2 (adds the `library` table).
+- 0.5: Opening a book from the command line (`pagewren book.epub`) reads it in place and does not add it to the library. Opening from a file manager adds it to the library and reads the library copy: the desktop entry (milestone 6) must use `Exec=pagewren --add %U`. Confirmed 2026-12-02. Schema version is now 2 (adds the `library` table).
 - 0.4: Page-turn input in milestone 2: keys, click on the left or right third, mouse wheel (one turn per notch), touchpad left/right or up/down flick (one turn per flick), touch-screen swipe. Animated, finger-following touchpad swipe is milestone 4.
+- 0.6: Page turn defaults to a slide; a 3D flip (the page turns about its spine edge with perspective and a shadow, built from GTK transforms, no shader) is a setting, as is "None". Animation is off whenever the desktop's `gtk-enable-animations` is off (GNOME reduce motion). Both animate two textures on the GPU and run on the frame clock only while a turn is in progress. If two frames in a row take over 40 ms, the turn finishes as a crossfade.
+- 0.6: A touchpad swipe that is mostly horizontal follows the fingers and completes if released past 35 percent of the way (full travel is 40 percent of the page width); otherwise it springs back. Vertical flicks, wheel, keys, click zones and touch-screen swipes turn with the normal animation but do not follow the finger.
+- 0.6: Themes are System, Light, Dark and Sepia. They set the libadwaita colour scheme for the whole app (Sepia uses the light style) and the page colours. Changing a theme or text setting re-flows the book (crengine applies colours on a fresh layout).
+- 0.6: Preferences (Ctrl+, or the header button) hold theme, page turn, font, line spacing, margins and justification, stored as integer settings. Text size stays on Ctrl+plus and Ctrl+minus. The default font (Liberation Serif) leaves a book's own fonts alone; any other font choice overrides them with `!important`. Justification, when on, is forced the same way; when off the book's own alignment applies.
+- 0.6: The reader header bar floats over the page and hides after 3 seconds without activity. It never resizes the page. Click the middle third, move the pointer to the top edge, or press Escape to show or hide it. It stays up while the contents sidebar is open or the pointer is over it.
+- 0.7: Bookmarks are stored per book in the database (schema version 3, `bookmarks` table keyed by the book copy's path), each with an engine position string, the chapter title and the first words of the page. Ctrl+B or the header button toggles one on the current page; a red ribbon in the page's top-right corner marks bookmarked pages (drawn into the page image, so it turns with the page). The sidebar's Bookmarks tab lists them in page order, with delete. Removing a book from the library deletes its bookmarks.
+- 0.7: The contents sidebar is docked, not an overlay, and stays open while reading (revises 0.4). To avoid re-laying out the whole book each time it opens, the page is a column centred in the reading area and capped at 860 px at the default text size (proportional to text size, never under 700 px). In a window wide enough for both, docking shifts the column and does not re-flow; in a narrower window the column shrinks and the book re-flows.
+- 0.8: crengine is vendored and statically linked, not packaged separately (see section 9, question 2). RPM and DEB packages declare only system dependencies.
+- 0.7: Releasing a touchpad swipe at more than 500 scroll units per second in the swipe direction completes the turn even short of 35 percent (a fling); a fast release the other way cancels it.
+- 0.9: Packaging installs `pagewren` to bindir, `epub.css` to `<datadir>/pagewren`, and the desktop entry, AppStream metainfo and scalable icon under their standard freedesktop paths. The engine reads the installed stylesheet and falls back to the crengine checkout only when uninstalled. crengine features are pinned (freetype, harfbuzz, fribidi, jpeg, png, webp, unibreak, utf8proc and zlib on; md4c, zstd, LunaSVG, chmlib and antiword off) so RPM and DEB builds depend on the same libraries. Release tarballs must include the crengine submodule; `packaging/make-tarball.sh` assembles one.
 
 ## 12. Milestone 1 results (2026-12-02)
 
@@ -157,7 +168,7 @@ Known limits:
 
 ## 14. Milestone 3 notes (2026-12-02)
 
-Built: library window (src/ui/library.*) with a cover grid, reading progress ("New", "N% read", "Finished"), add by file picker (Ctrl+O, several files at once) or drag and drop, remove with confirmation (the "..." button on a card, right-click, long-press, or the Delete key), and an empty state. Import (hash, copy, read metadata and cover) runs on a worker thread, one book at a time, with a spinner that exists only while importing. Core: schema v2 and library queries in src/core/store.*; `Engine::readInfo` in the engine adapter. Opening a book that is already open presents its window instead of opening a second one. Closing the library window while books are open keeps the app running; running `pagewren` again shows it.
+Built: library window (src/ui/library.*) with a cover grid, reading progress ("New", "N% read", "Finished"), add by file picker (Ctrl+O, several files at once) or drag and drop, remove with confirmation (the "..." button on a card, right-click, long-press, or the Delete key), and an empty state. Import (hash, copy, read metadata and cover) runs on a worker thread, one book at a time, with a spinner that exists only while importing. Core: schema v2 and library queries in src/core/store.*; `Engine::readInfo` in the engine adapter. Opening a book that is already open presents its window instead of opening a second one. Closing the library window while books are open keeps the app running; running `pagewren` again shows it. `pagewren --add book.epub` imports then opens the library copy (the library window is shown behind the reader).
 
 Checks: `ctest` (store test covers add, duplicate rejection, progress join, remove deleting copy and cover, and the v1 to v2 upgrade); `er-check` now also reads metadata and a cover; all 44 real EPUBs in a test folder pass, and at least 16 of them have no cover (they get the title-tile fallback). Import, grid, progress display, removal and opening a book were exercised in the real app on X11 (through Xwayland) with a throwaway data directory.
 
@@ -168,3 +179,45 @@ Known limits:
 - The same content with a different file name counts as a duplicate; a re-saved or re-exported EPUB does not.
 - Importing parses the whole book (up to about 1.4 s for a very large one) and holds the engine lock, so it delays page turns in an open reader for that time.
 - Not yet measured: cold start to library, idle CPU and memory with the library open (milestone 6). Only visible covers are held in memory, at about 0.5 MB each.
+
+## 15. Milestone 4 notes (2026-12-02)
+
+Built: `ErPageView` (src/ui/pageview.*), a GtkWidget that draws a page texture and animates slide, flip and crossfade turns; preferences (src/ui/prefs.*, preferences.cpp); engine support for font family, line spacing, justification and live colours (`Engine::apply(w, h, EngineSettings)`); auto-hiding controls in the reader. Library and reader share the colour scheme.
+
+Checks: `ctest` passes. `er-check` now also covers a dark theme re-layout (background pixel, page count, position kept), a font change and the first `goToPage` after a re-layout; it passes on 15 real EPUBs. Fixed along the way: the first `goToPage` after any re-layout was ignored by crengine, which would have broken Home and End after a text size change (the engine now settles its position at the end of `apply`).
+
+Known limits:
+
+- Nothing in the animation or input code has been seen or felt by a person: slide and flip rendering, flip direction and shadow, the finger-following swipe thresholds (40 and 35 percent are guesses), the controls auto-hide and the preferences dialog were only compiled and run without errors. No screenshot tool worked in this environment.
+- Dragging with a touch screen does not follow the finger; it uses a swipe gesture and the normal animation.
+- A theme or text change re-flows the whole book: a second or more on a very large book, with the "Reflowing…" state.
+- Overriding a book's fonts with `!important` also replaces fonts used for headings and code.
+- Not yet measured: page-turn CPU and idle CPU with the animation code (milestone 6). The tick callback is added only while a turn runs and removed when it ends.
+
+## 16. Milestone 5 notes (2026-12-02)
+
+Built: bookmarks (store, engine `pageOfPosition` and `pageSnippet`, ribbon, Bookmarks tab, Ctrl+B and header toggle), the docked tabbed sidebar, and the capped, centred reading column (`ErPageView` reports the column size, not the widget size). `ctest` covers bookmark add, list, remove, cascade on library removal and the schema 2 to 3 upgrade. `er-check` covers `pageOfPosition` and snippets and passes on 15 real EPUBs.
+
+Known limits:
+
+- Not seen by a person yet: the sidebar tabs and docking, the ribbon, the bookmark rows, Ctrl+B, and the centred column in a wide window.
+- A bookmark is the top of the page when it was made. After a re-flow it marks whichever page now holds that spot, which may not start at it. Its stored chapter and snippet text do not change.
+- Pressing Ctrl+B on a page removes every bookmark whose spot falls on that page.
+- In a window too narrow for the column and the sidebar, opening the sidebar re-flows the book (a second or more on a very large one).
+- The reading column cap is not a setting yet.
+
+## 17. Milestone 6 notes (2026-12-02)
+
+Built: CMake install rules for the binary, `epub.css`, the desktop entry (`Exec=pagewren --add %U`, EPUB MIME type), AppStream metainfo and a scalable icon. The engine reads the stylesheet from `<datadir>/pagewren` and falls back to the crengine checkout only in uninstalled builds. Packaging: `packaging/fedora/pagewren.spec` (also usable on openSUSE), `packaging/debian/` (debhelper with CMake and Ninja), `packaging/make-tarball.sh` (release tarball including the crengine submodule) and `packaging/README.md`.
+
+Checks: `ctest` passes; `cmake --install` into a staging prefix produces the expected tree; `desktop-file-validate` passes; `appstreamcli validate` reports only the app-id hyphen warning (no errors); a scratch-prefix build rendered pages without an `epub.css` warning; `rpmbuild` produced `pagewren-0.1.0-1.fc45.x86_64.rpm`, whose own `%check` (ctest, desktop file, AppStream) passes, and its auto-generated Requires match the binary's direct shared-library dependencies.
+
+Known limits:
+
+- The DEB was not built or installed: this machine has no `dpkg-deb` or `debhelper`. Only the packaging files are written.
+- Milestone 6's "tested on Fedora 45 and one Debian-based system" is half done: the RPM was built on Fedora 45, but neither package was installed (no root) and no Debian-based system was available.
+- `er-check` was not re-run on real books: all three files in `test-books/` are 913-byte placeholders titled "Temporarily Down for Maintenance" (1 page), not EPUBs.
+- AppStream warns `cid-rdns-contains-hyphen` for the app id `io.github.wyn-cmd.Pagewren`, which is fixed by decision 0.3. The metainfo has no screenshots, so software centres show a generic entry.
+- Only an SVG icon is installed; there are no 128 or 256 px PNG fallbacks for environments that do not read scalable icons.
+- The desktop entry uses `--add`, so every file-manager open copies the book into the library (decision 0.5); there is no "read in place" file-manager action.
+- Release 0.5.0 is the first release whose RPM and DEB are built by the GitHub Actions workflows (`.github/workflows/rpm.yml` and `deb.yml`). Those workflow builds have not been run yet at the time of writing.

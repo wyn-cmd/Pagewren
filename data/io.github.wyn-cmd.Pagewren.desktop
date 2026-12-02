@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Pagewren
+GenericName=E-book Reader
+Comment=Read EPUB books
+Exec=pagewren --add %U
+Icon=io.github.wyn-cmd.Pagewren
+Terminal=false
+Categories=Office;Viewer;
+Keywords=epub;ebook;book;reader;library;
+MimeType=application/epub+zip;
+StartupNotify=true
+StartupWMClass=io.github.wyn-cmd.Pagewren

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.wyn-cmd.Pagewren</id>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Pagewren</name>
+  <summary>Read EPUB books</summary>
+
+  <description>
+    <p>
+      Pagewren is a lightweight EPUB reader for Linux built with GTK4 and libadwaita.
+      It keeps a library of books with cover thumbnails and reading progress, and
+      reflows books for a clean, paginated reading pane.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>Reflowable EPUB 2 and EPUB 3 books with images and basic CSS</li>
+      <li>Library with covers, progress, add by file picker or drag and drop</li>
+      <li>Text size, font, line spacing, margins and justification</li>
+      <li>Light, dark and sepia themes, following the system colour scheme</li>
+      <li>Animated page turns, bookmarks and a docked table of contents</li>
+      <li>Reading position saved per book</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.wyn-cmd.Pagewren.desktop</launchable>
+
+  <url type="homepage">https://github.com/wyn-cmd/Pagewren</url>
+  <url type="bugtracker">https://github.com/wyn-cmd/Pagewren/issues</url>
+
+  <developer id="io.github.wyn-cmd">
+    <name>Pagewren contributors</name>
+  </developer>
+
+  <provides>
+    <binary>pagewren</binary>
+    <mediatype>application/epub+zip</mediatype>
+  </provides>
+
+  <categories>
+    <category>Office</category>
+    <category>Viewer</category>
+  </categories>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.5.0" date="2026-12-02">
+      <description>
+        <p>Release 0.5.0: library, reader, themes, animated page turns, bookmarks, and RPM/DEB packaging.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-02">
+      <description>
+        <p>First packaged release: library, reader, themes, page-turn animation and bookmarks.</p>
+      </description>
+    </release>
+  </releases>
+</component>

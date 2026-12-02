@@ -11,5 +11,8 @@ namespace er { class Store; }
 // store may be null (nothing is then saved or restored). The store must outlive every window.
 GtkWidget* reader_window_open(GtkApplication* app, const std::string& path, er::Store* store);
 
+// Re-applies the shared preferences (theme colours, text settings, page-turn style) to every open reader.
+void reader_prefs_changed();
+
 // Closes the reader window for this book, if one is open. Does not save anything.
 void reader_window_close(const std::string& path);

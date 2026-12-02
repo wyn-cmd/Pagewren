@@ -68,13 +68,29 @@ int main() {
     CHECK(list.size() == 2 && list[0].hash == h2 && list[0].started && list[0].progress == 0.4);
     CHECK(!list[1].started);
 
-    // Remove: the copy, the cover, the row and the reading state all go; the other book stays.
+    // Bookmarks: per book, oldest first, removable one by one.
+    CHECK(s->bookmarks(s->bookFilePath(h2)).empty());
+    auto b1 = s->addBookmark(s->bookFilePath(h2), "/body/a", "Chapter 1", "It was a dark and stormy night");
+    auto b2 = s->addBookmark(s->bookFilePath(h2), "/body/b", "", "Second");
+    auto b3 = s->addBookmark(s->bookFilePath(h), "/body/c", "Ch", "Other book");
+    CHECK(b1 && b2 && b3 && *b1 != *b2);
+    auto marks = s->bookmarks(s->bookFilePath(h2));
+    CHECK(marks.size() == 2 && marks[0].id == *b1 && marks[0].position == "/body/a" && marks[0].chapter == "Chapter 1" &&
+          marks[0].snippet == "It was a dark and stormy night" && marks[1].id == *b2 && marks[1].chapter.empty());
+    CHECK(s->removeBookmark(*b2));
+    CHECK(s->bookmarks(s->bookFilePath(h2)).size() == 1);
+    CHECK(s->bookmarks(s->bookFilePath(h)).size() == 1);
+
+    // Remove: the copy, the cover, the row, the reading state and the bookmarks all go; the other book stays.
     CHECK(s->removeLibraryEntry(list[0].id));
     CHECK(!fs::exists(s->bookFilePath(h2)));
     CHECK(!s->bookState(s->bookFilePath(h2)));
+    CHECK(s->bookmarks(s->bookFilePath(h2)).empty());
+    CHECK(s->bookmarks(s->bookFilePath(h)).size() == 1);  // the other book keeps its bookmarks
     CHECK(s->libraryEntries().size() == 1 && fs::exists(s->bookFilePath(h)));
     CHECK(s->removeLibraryEntry(*id));
     CHECK(!fs::exists(s->bookFilePath(h)) && !fs::exists(s->coverFilePath(h)));
+    CHECK(s->bookmarks(s->bookFilePath(h)).empty());
     CHECK(s->libraryEntries().empty());
     CHECK(!s->removeLibraryEntry(*id));  // already gone
   }
@@ -96,6 +112,7 @@ int main() {
     CHECK(s);
     CHECK(s->bookState("/old.epub") && s->libraryEntries().empty());
     CHECK(s->addLibraryEntry("0123456789abcdef", "T", "A"));
+    CHECK(s->addBookmark("/old.epub", "/p", "", "x"));  // the v3 table exists after upgrading
   }
   fs::remove_all(dir);
   std::puts("store ok");

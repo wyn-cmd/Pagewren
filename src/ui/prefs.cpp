@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "prefs.h"
+
+#include <algorithm>
+
+#include "reader.h"
+#include "store.h"
+
+namespace {
+
+struct Font {
+  const char* label;
+  const char* family;
+};
+constexpr Font kFonts[] = {
+    {"Liberation Serif", "Liberation Serif"},
+    {"Serif (system)", "serif"},
+    {"Sans-serif (system)", "sans-serif"},
+    {"Monospace (system)", "monospace"},
+};
+constexpr int kFontCount = sizeof(kFonts) / sizeof(kFonts[0]);
+
+Prefs g_prefs;
+
+int get(er::Store* s, const char* key, int fallback, int lo, int hi) {
+  auto v = s->intSetting(key);
+  return v ? std::clamp(*v, lo, hi) : fallback;
+}
+
+}  // namespace
+
+Prefs& prefs() { return g_prefs; }
+
+int prefs_font_count() { return kFontCount; }
+const char* prefs_font_label(int c) { return kFonts[std::clamp(c, 0, kFontCount - 1)].label; }
+const char* prefs_font_family(int c) { return kFonts[std::clamp(c, 0, kFontCount - 1)].family; }
+
+void prefs_load(er::Store* s) {
+  if (!s) return;
+  Prefs p;
+  p.turnStyle = get(s, "turn_style", p.turnStyle, 0, 2);
+  p.theme = get(s, "theme", p.theme, 0, 3);
+  p.fontChoice = get(s, "font_choice", p.fontChoice, 0, kFontCount - 1);
+  p.lineSpacing = get(s, "line_pct", p.lineSpacing, 100, 200);
+  p.margin = get(s, "margin_px", p.margin, 16, 120);
+  p.justify = get(s, "justify", p.justify, 0, 1) != 0;
+  g_prefs = p;
+}
+
+void prefs_save(er::Store* s) {
+  if (!s) return;
+  const Prefs& p = g_prefs;
+  s->setIntSetting("turn_style", p.turnStyle);
+  s->setIntSetting("theme", p.theme);
+  s->setIntSetting("font_choice", p.fontChoice);
+  s->setIntSetting("line_pct", p.lineSpacing);
+  s->setIntSetting("margin_px", p.margin);
+  s->setIntSetting("justify", p.justify ? 1 : 0);
+}
+
+ThemeColors prefs_theme_colors() {
+  int t = g_prefs.theme;
+  if (t == THEME_SYSTEM) t = adw_style_manager_get_dark(adw_style_manager_get_default()) ? THEME_DARK : THEME_LIGHT;
+  switch (t) {
+    case THEME_DARK: return {0xD6D6D6, 0x16161A};
+    case THEME_SEPIA: return {0x4B3A2A, 0xF3E9D2};
+    default: return {0x1C1C1C, 0xFFFFFF};
+  }
+}
+
+bool prefs_animations_on() {
+  if (g_prefs.turnStyle == ER_TURN_NONE) return false;
+  gboolean on = TRUE;
+  g_object_get(gtk_settings_get_default(), "gtk-enable-animations", &on, nullptr);
+  return on;
+}
+
+void prefs_apply_scheme() {
+  AdwStyleManager* m = adw_style_manager_get_default();
+  static bool following = false;
+  if (!following) {
+    following = true;
+    // With "system" the page colours depend on the desktop style: re-flow when it changes.
+    g_signal_connect(m, "notify::dark", G_CALLBACK(+[](GObject*, GParamSpec*, gpointer) {
+      if (g_prefs.theme == THEME_SYSTEM) reader_prefs_changed();
+    }), nullptr);
+  }
+  AdwColorScheme scheme = ADW_COLOR_SCHEME_DEFAULT;
+  if (g_prefs.theme == THEME_LIGHT || g_prefs.theme == THEME_SEPIA) scheme = ADW_COLOR_SCHEME_FORCE_LIGHT;
+  else if (g_prefs.theme == THEME_DARK) scheme = ADW_COLOR_SCHEME_FORCE_DARK;
+  adw_style_manager_set_color_scheme(m, scheme);
+}
+
+void prefs_changed(er::Store* store) {
+  prefs_save(store);
+  prefs_apply_scheme();
+  reader_prefs_changed();
+}

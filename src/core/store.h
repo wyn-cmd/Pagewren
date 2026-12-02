@@ -27,6 +27,15 @@ struct LibraryEntry {
   double progress = 0;    // 0..1, meaningful only when started
 };
 
+// A bookmark: a place in a book. The position is an engine position string, so it survives re-layout.
+struct Bookmark {
+  int64_t id = 0;
+  std::string position;
+  std::string chapter;  // chapter title at the time (may be empty)
+  std::string snippet;  // first words of the page at the time
+  int64_t created = 0;  // unix time
+};
+
 // Non-cryptographic 64-bit content hash (FNV-1a) as 16 hex digits; empty string if unreadable.
 // Used to detect the same file being added twice and to name files; not for security.
 std::string hashFile(const std::string& path);
@@ -47,6 +56,12 @@ class Store {
 
   std::optional<int> intSetting(const std::string& key);
   bool setIntSetting(const std::string& key, int value);
+
+  // ---- bookmarks (keyed by the book copy's path, like the reading state) ----
+  std::vector<Bookmark> bookmarks(const std::string& bookPath);  // oldest first
+  std::optional<int64_t> addBookmark(const std::string& bookPath, const std::string& position,
+                                     const std::string& chapter, const std::string& snippet);
+  bool removeBookmark(int64_t id);
 
   // ---- library ----
   // Copies of books and cover thumbnails live next to the database, under a canonical path.

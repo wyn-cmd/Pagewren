@@ -1,0 +1,45 @@
+Source: pagewren
+Section: graphics
+Priority: optional
+Maintainer: Pagewren contributors <wyn-cmd@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ cmake (>= 3.20),
+ ninja-build,
+ pkg-config,
+ libgtk-4-dev,
+ libadwaita-1-dev,
+ libsqlite3-dev,
+ libfreetype-dev,
+ libfribidi-dev,
+ libharfbuzz-dev (>= 8.0),
+ libfontconfig-dev,
+ zlib1g-dev,
+ libpng-dev,
+ libjpeg-dev,
+ libunibreak-dev (>= 6.0),
+ libwebp-dev,
+ libutf8proc-dev,
+ libxxhash-dev,
+ desktop-file-utils,
+ appstream,
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/wyn-cmd/Pagewren
+Vcs-Git: https://github.com/wyn-cmd/Pagewren.git
+Vcs-Browser: https://github.com/wyn-cmd/Pagewren
+
+Package: pagewren
+Architecture: any
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ hicolor-icon-theme,
+Description: lightweight EPUB reader for Linux
+ Pagewren is a battery-efficient EPUB reader built with GTK4 and libadwaita.
+ It offers a cover-grid library with reading progress, a paginated reading
+ pane with adjustable text, light, dark and sepia themes, animated page turns,
+ bookmarks and a table of contents.
+ .
+ The crengine rendering engine is vendored and linked statically, so the
+ package has no crengine dependency.

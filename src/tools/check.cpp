@@ -20,6 +20,11 @@ int main(int argc, char** argv) {
   int page = e.currentPage();
   std::string pos = e.position();
   CHECK(!pos.empty());
+  CHECK(e.pageOfPosition(pos) == page);  // bookmarks rely on this
+  CHECK(e.pageOfPosition("/not/a/valid/pointer[99]") == -1);
+  std::string snip = e.pageSnippet(60);
+  std::printf("snippet: %s\n", snip.c_str());
+  CHECK(snip.size() <= 60 * 4 + 3);  // characters, not bytes; may be empty on an image-only page
   er::Engine e2;
   CHECK(e2.open(argv[1], 900, 700, s));
   CHECK(e2.goToPosition(pos));
@@ -27,7 +32,9 @@ int main(int argc, char** argv) {
   CHECK(!e2.goToPosition("/not/a/valid/pointer[99]"));
 
   // Re-layout at a larger size keeps us in the same place in the text (page number changes).
-  e.apply(900, 700, s.fontSizePx + 8, s.marginPx);
+  er::EngineSettings big = s;
+  big.fontSizePx += 8;
+  e.apply(900, 700, big);
   int pages2 = e.pageCount();
   CHECK(pages2 > pages);
   int landed = e.currentPage();
@@ -46,7 +53,30 @@ int main(int argc, char** argv) {
     std::printf("jump to \"%s\": page %d (toc said %d)\n", t.title.c_str(), e.currentPage() + 1, t.page + 1);
     CHECK(std::abs(e.currentPage() - t.page) <= 1);
   }
-  e.goToPage(-5);
+  // Theme colours, line spacing and justification re-lay out in place and keep the position.
+  CHECK(e.goToPosition(pos));
+  er::EngineSettings dark = big;
+  dark.textColor = 0xE0E0E0;
+  dark.backgroundColor = 0x101010;
+  dark.lineSpacingPct = 150;
+  dark.justify = true;
+  e.apply(900, 700, dark);
+  CHECK(e.pageCount() > pages2);  // more line spacing means more pages
+  er::PageImage img;
+  e.render(img);
+  CHECK(img.width == 900 && img.height == 700);
+  CHECK(img.pixels[0] == 0x10);  // top-left pixel is the dark background (B channel)
+  CHECK(e.goToPosition(pos));
+  std::printf("dark theme: %d pages\n", e.pageCount());
+  er::EngineSettings mono = big;
+  mono.fontFamily = "monospace";
+  mono.forceFont = true;
+  e.apply(900, 700, mono);
+  CHECK(e.pageCount() != pages2);  // a different font lays out differently
+  CHECK(e.goToPosition(pos));
+  e.apply(900, 700, big);
+  pages2 = e.pageCount();
+  e.goToPage(-5);  // the first goToPage after a re-layout must not be swallowed
   CHECK(e.currentPage() == 0);
   e.goToPage(1 << 30);
   CHECK(e.currentPage() == pages2 - 1);
