@@ -56,7 +56,7 @@ dpkg-buildpackage -us -uc -b
 ```
 
 Build dependencies are listed in `packaging/debian/control`. harfbuzz 8.0 and
-libunibreak 6.0 or newer are required, so Debian trixie / Ubuntu 24.04 or newer
+libunibreak 6.0 or newer are required, so Debian trixie / Ubuntu 24.10 or newer
 are the baseline for this package.
 
 The package is architecture-dependent (`any`) and relies on

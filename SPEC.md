@@ -214,10 +214,10 @@ Checks: `ctest` passes; `cmake --install` into a staging prefix produces the exp
 
 Known limits:
 
-- The DEB was not built or installed: this machine has no `dpkg-deb` or `debhelper`. Only the packaging files are written.
-- Milestone 6's "tested on Fedora 45 and one Debian-based system" is half done: the RPM was built on Fedora 45, but neither package was installed (no root) and no Debian-based system was available.
+- The DEB was built by the GitHub Actions workflow on Debian trixie, but not installed: this machine has no `dpkg-deb` or `debhelper`.
+- Milestone 6's "tested on Fedora 45 and one Debian-based system" is now met at build level: the RPM was built locally on Fedora 45 and by CI, the DEB by CI on Debian trixie. Neither package was installed (no root), and Ubuntu 24.04 is below the libunibreak 6.0 baseline, so the DEB targets Debian trixie / Ubuntu 24.10 or newer.
 - `er-check` was not re-run on real books: all three files in `test-books/` are 913-byte placeholders titled "Temporarily Down for Maintenance" (1 page), not EPUBs.
 - AppStream warns `cid-rdns-contains-hyphen` for the app id `io.github.wyn-cmd.Pagewren`, which is fixed by decision 0.3. The metainfo has no screenshots, so software centres show a generic entry.
 - Only an SVG icon is installed; there are no 128 or 256 px PNG fallbacks for environments that do not read scalable icons.
 - The desktop entry uses `--add`, so every file-manager open copies the book into the library (decision 0.5); there is no "read in place" file-manager action.
-- Release 0.5.0 is the first release whose RPM and DEB are built by the GitHub Actions workflows (`.github/workflows/rpm.yml` and `deb.yml`). Those workflow builds have not been run yet at the time of writing.
+- Release 0.5.0 is the first release whose RPM and DEB are built by the GitHub Actions workflows (`.github/workflows/rpm.yml` and `deb.yml`). Both builds passed and the RPM, DEB and vendored source tarball are attached to the v0.5.0 release.
