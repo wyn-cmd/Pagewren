@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include <adwaita.h>
 
 #include <chrono>
@@ -120,7 +121,7 @@ void on_open(GApplication* gapp, GFile** files, int n, const char*, gpointer) {
 
 int main(int argc, char** argv) {
   // TODO(milestone 5): replace the placeholder application id with the real one.
-  AdwApplication* gapp = adw_application_new("org.example.Pagewren", G_APPLICATION_HANDLES_OPEN);
+  AdwApplication* gapp = adw_application_new("io.github.wyn-cmd.Pagewren", G_APPLICATION_HANDLES_OPEN);
   g_signal_connect(gapp, "activate", G_CALLBACK(on_activate), nullptr);
   g_signal_connect(gapp, "open", G_CALLBACK(on_open), nullptr);
   int rc = g_application_run(G_APPLICATION(gapp), argc, argv);

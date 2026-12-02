@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Public engine interface. Must not expose crengine types.
 #include <cstdint>

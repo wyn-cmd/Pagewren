@@ -53,7 +53,7 @@ Pagewren is a lightweight, battery-efficient EPUB reader for Linux, with a smoot
 
 - gtk4 and libadwaita are available as system packages on Fedora and Debian-based systems.
 - crengine may not be packaged in Fedora or Debian repositories. Confirm this before deciding whether to vendor it as a git submodule or package it separately.
-- crengine's licence must be checked before shipping. It is believed to be GPL-family, which affects whether the reader can be closed-source. This is unverified and must be confirmed.
+- crengine is GPL-2.0-or-later (see question 1), so Pagewren is GPL-3.0-or-later. The combined work cannot be closed-source.
 
 ## 5. Architecture (initial sketch)
 
@@ -96,16 +96,16 @@ Three layers:
 
 ## 9. Open questions
 
-1. Is crengine's licence compatible with the distribution plan? Checked 2026-12-02 against third_party/crengine at a459d92: crengine's own code is GPL-2.0-or-later (README.TXT says "GPL version 2"; source headers say "GNU General Public License", some add "version 2 or any later"). Linking it makes the combined reader GPL; it cannot be closed-source. Vendored thirdparty/ code has its own licences (UnRAR is freeware with a no-recreate-RAR clause; chmlib is LGPL-2.1; antiword is GPL; libpng, zlib, freetype, libjpeg and sqlite are permissive or public domain) and CMake currently disables antiword and chmlib. Not legal advice; confirm the per-file headers before shipping. Resolved for open-source distribution under GPL (the GPLv2-only vs "or later" question matters if combined with GPLv3 code: gtk4 is LGPL, libadwaita LGPL, so compatible).
+1. Is crengine's licence compatible with the distribution plan? Checked 2026-12-02 against third_party/crengine at a459d92: crengine's own code is GPL-2.0-or-later (README.TXT says "GPL version 2"; source headers say "GNU General Public License", some add "version 2 or any later"). Linking it makes the combined reader GPL; it cannot be closed-source. Vendored thirdparty/ code has its own licences (UnRAR is freeware with a no-recreate-RAR clause; chmlib is LGPL-2.1; antiword is GPL; libpng, zlib, freetype, libjpeg and sqlite are permissive or public domain) and CMake currently disables antiword and chmlib. Not legal advice; confirm the per-file headers before shipping. Resolved for open-source distribution under GPL: crengine's headers point at a GPL-2.0-or-later COPYING, antiword is GPL-2.0-or-later and chmlib LGPL-2.1-or-later, so a GPL-3.0-or-later combined work is permissible. gtk4 and libadwaita are LGPL.
 2. Will crengine be vendored or packaged separately for RPM and DEB?
-3. Resolved 2026-12-02: open source, for anyone to use, under GPL (see question 1). Which GPL version to state in the LICENSE file (v2-or-later or v3) is still to decide.
+3. Resolved 2026-12-02: open source under GPL-3.0-or-later (see question 1). Full text in LICENSE, SPDX identifiers in the source files.
 4. Should the reading view support fixed-layout EPUB in a later version?
 5. Target minimum GNOME or GTK4 version? (Affects which libadwaita APIs can be used.)
 6. Resolved: gcc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3); cmake version 4.3.0; 1.13.2. Builds as C++17 with CMake 3.20 or later.
 
 ## 10. Risks
 
-- crengine may have a restrictive licence or limited maintenance. Mitigation: confirm licence and activity; keep the adapter layer thin so the engine can be swapped.
+- crengine is GPL, so Pagewren has to stay GPL, and its maintenance is outside our control. Mitigation: keep the adapter layer thin so the engine can be swapped.
 - Complex EPUB CSS may render poorly. Mitigation: test with a set of real books and document unsupported features.
 - Animation smoothness on older GPUs. Mitigation: fall back to a simple fade if frames drop.
 - Learning curve: C++ and GTK4 are new to the developer. Mitigation: start with the milestone 1 prototype before designing the full app.
@@ -120,6 +120,8 @@ Three layers:
 - 0.2: Memory targets set to 128 MB RSS alone and 64 MB PSS alongside other GTK4 apps.
 - 0.2: Application named Pagewren (binary `pagewren`). Internal namespace `er` and the `er_*` library names are unchanged.
 - 0.2: Unique single-process application so several books share one GTK heap.
+- 0.3: GPL-3.0-or-later for the project; crengine's "or later" terms and the LGPL/GPL+ dependencies allow it.
+- 0.3: Application id is io.github.wyn-cmd.Pagewren, matching where the project is hosted.
 
 ## 12. Milestone 1 results (2026-12-02)
 
