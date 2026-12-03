@@ -10,6 +10,7 @@
 #include <set>
 #include <sstream>
 
+#include "kf8.h"
 #include "lvdocview.h"  // crengine: private to this layer
 #include "lvfntman.h"
 
@@ -150,7 +151,8 @@ bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s
   impl_->face = face;
   view->setStyleSheet(lString8(styleSheetFor(css, s, face).c_str()));
   view->Resize(w, h);
-  if (!view->LoadDocument(path.c_str())) return false;
+  // A KF8 book (AZW3) is converted to a cached EPUB first; anything else is opened as it is.
+  if (!view->LoadDocument(kf8Resolve(path).c_str())) return false;
   impl_->view = std::move(view);
   impl_->w = w;
   impl_->h = h;
