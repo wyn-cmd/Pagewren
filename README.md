@@ -1,6 +1,6 @@
 # Pagewren
 
-A lightweight, battery-efficient e-book reader for Linux (GTK4, C++, crengine).
+A lightweight, efficient e-book reader for Linux (GTK4, C++, crengine).
 
 Licensed under the GNU General Public License, version 3 or later. See [LICENSE](LICENSE).
 The design, priorities and decision log are in [SPEC.md](SPEC.md).
@@ -55,10 +55,11 @@ rpmbuild -ba packaging/fedora/pagewren.spec
 ```
 
 For Debian, place `packaging/debian` at the source root as `debian/` and run
-`dpkg-buildpackage -b`.
+`dpkg-buildpackage -b`. An AppImage can be built with `packaging/appimage/build.sh`
+(needs podman or docker).
 
 ## Releases
 
-Releases are tagged `vMAJOR.MINOR.PATCH`. Pushing the tag runs the RPM and DEB
-workflows, which attach the built packages to that release (see
-[packaging/README.md](packaging/README.md)). Current release: **0.5.0**.
+Releases are tagged `vMAJOR.MINOR.PATCH`. Pushing the tag runs the RPM, DEB and
+AppImage workflows, which attach the built packages to that release (see
+[packaging/README.md](packaging/README.md)). Current release: **0.6.2**.
