@@ -1,5 +1,5 @@
 Name:           pagewren
-Version:        0.6.1
+Version:        0.6.2
 Release:        1%{?dist}
 Summary:        Lightweight e-book reader (EPUB, MOBI, AZW3) for Linux
 
@@ -34,7 +34,7 @@ BuildRequires:  appstream
 Requires:       hicolor-icon-theme
 
 %description
-Pagewren is a lightweight, battery-efficient e-book reader for Linux, built with
+Pagewren is a lightweight, efficient e-book reader for Linux, built with
 GTK4 and libadwaita. It offers a cover-grid library with reading progress, a
 paginated reading pane with adjustable text, light/dark/sepia themes, animated
 page turns, bookmarks and a table of contents. The crengine rendering engine is
@@ -95,6 +95,9 @@ fi
 %{_datadir}/pagewren/dictionaries/wordnet/
 
 %changelog
+* Thu Dec 03 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.6.2-1
+- Release 0.6.2: AppImage builds and stylesheet lookup from relocated installs
+
 * Thu Dec 03 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.6.1-1
 - Release 0.6.1: DRM-free MOBI and AZW3 (Kindle KF8) support
 

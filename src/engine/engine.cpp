@@ -2,6 +2,7 @@
 #include "engine.h"
 
 #include <fontconfig/fontconfig.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -78,11 +79,25 @@ std::string readFile(const std::string& path) {
   return ss.str();
 }
 
-// Installed builds have the stylesheet in <datadir>/pagewren; a build tree does
-// not, so fall back to the crengine checkout. First directory that has it wins.
+// AppImages mount at a random path, so look beside the binary first. For /usr/bin this resolves
+// to the compiled-in datadir. Empty when /proc/self/exe is unavailable.
+std::string stylesheetDirectoryNextToExecutable() {
+  char buf[4096];
+  ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+  if (n <= 0) return {};
+  std::string exe(buf, static_cast<size_t>(n));
+  size_t slash = exe.rfind('/');
+  if (slash == std::string::npos) return {};
+  return exe.substr(0, slash) + "/../share/pagewren";
+}
+
+// Installed builds have the stylesheet in <datadir>/pagewren; a build tree does not, so fall
+// back to the crengine checkout. Relocated installs win, then the datadir, then the checkout.
 std::string stylesheetDirectory() {
-  for (const char* dir : {ER_CSS_DIR, ER_CSS_DIR_SOURCE}) {
-    std::ifstream in(std::string(dir) + "/epub.css");
+  const std::string relative = stylesheetDirectoryNextToExecutable();
+  for (const std::string& dir : {relative, std::string(ER_CSS_DIR), std::string(ER_CSS_DIR_SOURCE)}) {
+    if (dir.empty()) continue;
+    std::ifstream in(dir + "/epub.css");
     if (in.good()) return dir;
   }
   return ER_CSS_DIR;

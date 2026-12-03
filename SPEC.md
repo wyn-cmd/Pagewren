@@ -6,7 +6,7 @@ Status: draft. Assumptions are marked "Assumption" and should be confirmed befor
 
 ## 1. Goal
 
-Pagewren is a lightweight, battery-efficient EPUB reader for Linux, with a smooth, modern interface similar in feel to macOS Books: library view, clean reading pane, page-turn animation, and quick text controls.
+Pagewren is a lightweight, efficient EPUB reader for Linux, with a smooth, modern interface similar in feel to macOS Books: library view, clean reading pane, page-turn animation, and quick text controls.
 
 ## 2. Priorities (in order)
 

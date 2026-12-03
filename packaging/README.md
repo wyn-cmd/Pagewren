@@ -81,15 +81,25 @@ feature set it needs:
 Markdown (md4c), zstd, LunaSVG and the CHM/antiword readers are disabled because
 Pagewren does not use them for EPUB.
 
+## AppImage
+
+`packaging/appimage/build.sh` builds an AppImage in a Debian trixie container
+(needs podman or docker) and writes `dist/Pagewren-<version>-<arch>.AppImage`.
+It fetches linuxdeploy and its GTK plugin at build time; WordNet is not bundled.
+The engine looks for `epub.css` relative to the executable first so the AppImage
+works when mounted at a random path.
+
 ## Continuous integration
 
-`.github/workflows/rpm.yml` builds the RPM in a Fedora 45 container and
-`.github/workflows/deb.yml` builds the DEB on Debian trixie (Ubuntu 24.04 has
-libunibreak 5.1, below crengine's 6.0 requirement). Both run on a `v*` tag and
-can be started manually from the Actions tab; on a tag they attach the package
-to the matching GitHub release. A manual run can pass the `tag` input (for
-example `v0.5.0`) to attach to an existing release. Both also check that the
-tag (without the leading `v`) equals the project version in `CMakeLists.txt`.
+`.github/workflows/rpm.yml` builds the RPM in a Fedora 45 container,
+`.github/workflows/deb.yml` builds the DEB on Debian trixie and
+`.github/workflows/appimage.yml` builds an AppImage on Debian trixie (Ubuntu
+24.04 has libunibreak 5.1, below crengine's 6.0 requirement). They run on a
+`v*` tag and can be started manually from the Actions tab; on a tag they attach
+the artifacts to the matching GitHub release. A manual run can pass the `tag`
+input (for example `v0.5.0`) to attach to an existing release. They also check
+that the tag (without the leading `v`) equals the project version in
+`CMakeLists.txt`.
 
 ## Verification without installing
 
