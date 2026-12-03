@@ -1,6 +1,6 @@
 # Pagewren
 
-A lightweight, battery-efficient EPUB reader for Linux (GTK4, C++, crengine).
+A lightweight, battery-efficient e-book reader for Linux (GTK4, C++, crengine).
 
 Licensed under the GNU General Public License, version 3 or later. See [LICENSE](LICENSE).
 The design, priorities and decision log are in [SPEC.md](SPEC.md).
@@ -20,6 +20,10 @@ git submodule update --init --recursive
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
+
+Pagewren reads EPUB, MOBI and AZW3. AZW3 (Kindle KF8) books are converted to EPUB on first open by
+`src/core/kf8.cpp` and cached under `~/.cache/pagewren/kf8`; DRM-protected books are not supported.
+`build/src/tools/er-kf8 book.azw3 out.epub` runs the conversion by itself.
 
 Run the app from the build tree with `build/src/ui/pagewren`, or read a book
 directly with `build/src/ui/pagewren book.epub`. Developer checks:

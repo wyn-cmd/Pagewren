@@ -4,7 +4,7 @@ pkg_check_modules(SQLITE REQUIRED IMPORTED_TARGET sqlite3)
 
 find_package(ZLIB REQUIRED)
 
-add_library(er_core STATIC version.cpp store.cpp dict.cpp)
+add_library(er_core STATIC version.cpp store.cpp dict.cpp kf8.cpp)
 target_include_directories(er_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(er_core PUBLIC ZLIB::ZLIB PRIVATE PkgConfig::SQLITE)
 target_compile_options(er_core PRIVATE -Wall -Wextra)
