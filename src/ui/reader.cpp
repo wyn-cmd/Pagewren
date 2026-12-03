@@ -1127,7 +1127,7 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
 
   r->loading = centeredStatus(nullptr, "Opening…", nullptr, true);
   r->errorPage = centeredStatus("dialog-error-symbolic", "Could not open this book",
-                                "The file may be damaged, DRM-protected or not an EPUB.", false);
+                                "The file may be damaged, DRM-protected or not a supported book.", false);
   gtk_widget_set_visible(r->errorPage, FALSE);
   GtkWidget* overlay = gtk_overlay_new();
   gtk_overlay_set_child(GTK_OVERLAY(overlay), r->area);
