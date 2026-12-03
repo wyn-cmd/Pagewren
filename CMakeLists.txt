@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "build type")
 endif()
-project(pagewren VERSION 0.6.0 LANGUAGES C CXX)
+project(pagewren VERSION 0.6.1 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 
