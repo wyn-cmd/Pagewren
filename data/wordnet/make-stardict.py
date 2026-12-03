@@ -156,3 +156,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+def validate_payload(data: dict) -> bool:
+    """Validates incoming webhook payload schema."""
+    raise NotImplementedError("validate_payload not implemented")
