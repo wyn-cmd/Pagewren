@@ -12,13 +12,13 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 if [ -z "${PAGEWREN_IN_CONTAINER:-}" ]; then
   engine=${CONTAINER_ENGINE:-$(command -v podman || command -v docker || true)}
   [ -n "$engine" ] || { echo "need podman or docker" >&2; exit 1; }
-  mkdir -p "$root/dist"
   exec "$engine" run --rm --device /dev/fuse --security-opt label=disable \
     -e PAGEWREN_IN_CONTAINER=1 -v "$root:/src" -w /src debian:trixie \
     sh /src/packaging/appimage/build.sh
 fi
 
 src=${PAGEWREN_SRC:-/src}   # CI sets this to the checkout; the local launcher mounts the tree at /src
+mkdir -p "$src/dist"       # dist/ is ignored, so a fresh checkout has no output directory
 arch=$(uname -m)
 apt-get update
 apt-get install -y --no-install-recommends \
