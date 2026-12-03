@@ -1,0 +1,66 @@
+name: AppImage
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to attach the AppImage to (e.g. v0.6.2)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    name: Build AppImage (Debian trixie)
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install git in the container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Check tag matches the project version
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        run: |
+          tag="${{ inputs.tag != '' && inputs.tag || github.ref_name }}"
+          tag="${tag#v}"
+          version=$(sed -n 's/^project(pagewren VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+          echo "tag=$tag version=$version"
+          test "$tag" = "$version"
+
+      # build.sh installs the build dependencies, fetches linuxdeploy and its plugins, and
+      # runs with APPIMAGE_EXTRACT_AND_RUN because the job container has no FUSE.
+      - name: Build AppImage
+        env:
+          PAGEWREN_IN_CONTAINER: '1'
+          PAGEWREN_SRC: ${{ github.workspace }}
+        run: sh packaging/appimage/build.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pagewren-appimage
+          path: dist/*.AppImage
+
+      - name: Attach AppImage to the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          files: dist/*.AppImage
+          fail_on_unmatched_files: true

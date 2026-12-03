@@ -51,6 +51,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.6.2" date="2026-12-03">
+      <description>
+        <p>Release 0.6.2: AppImage builds, with stylesheet lookup from a relocated install.</p>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-12-03">
       <description>
         <p>Release 0.6.1: read DRM-free MOBI and AZW3 (Kindle KF8) books, with covers, images and a table of contents.</p>

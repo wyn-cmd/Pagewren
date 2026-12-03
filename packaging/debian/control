@@ -35,7 +35,7 @@ Depends:
  ${misc:Depends},
  hicolor-icon-theme,
 Description: lightweight e-book reader (EPUB, MOBI, AZW3) for Linux
- Pagewren is a battery-efficient e-book reader built with GTK4 and libadwaita.
+ Pagewren is an efficient e-book reader built with GTK4 and libadwaita.
  It offers a cover-grid library with reading progress, a paginated reading
  pane with adjustable text, light, dark and sepia themes, animated page turns,
  bookmarks and a table of contents.
