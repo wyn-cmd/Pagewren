@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "build type")
 endif()
-project(pagewren VERSION 0.6.2 LANGUAGES C CXX)
+project(pagewren VERSION 0.7.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 
@@ -37,8 +37,10 @@ set(LIBWEBP    ON  CACHE STRING "" FORCE)
 set(UTF8PROC   ON  CACHE STRING "" FORCE)
 set(ZLIB       ON  CACHE STRING "" FORCE)
 set(MD4C       OFF CACHE STRING "" FORCE)  # Markdown, not used by EPUB
-set(LUNASVG    OFF CACHE STRING "" FORCE)  # SVG images keep crengine's built-in handling
-set(NANOSVG    OFF CACHE STRING "" FORCE)
+set(LUNASVG    OFF CACHE STRING "" FORCE)  # needs a crengine-specific fork, not the distribution's lunasvg
+# SVG images: NanoSVG is two headers, vendored in third_party/nanosvg, so there is no runtime dependency.
+set(NANOSVG    ON  CACHE STRING "" FORCE)
+set(NANOSVG_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nanosvg CACHE PATH "" FORCE)
 set(SRELL      OFF CACHE STRING "" FORCE)
 set(ZSTD       OFF CACHE STRING "" FORCE)
 set(MATHML     OFF CACHE STRING "" FORCE)

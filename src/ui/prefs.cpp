@@ -45,6 +45,7 @@ void prefs_load(er::Store* s) {
   p.margin = get(s, "margin_px", p.margin, 16, 120);
   p.justify = get(s, "justify", p.justify, 0, 1) != 0;
   p.pageLayout = get(s, "page_layout", p.pageLayout, 0, 2);
+  p.updateCheck = get(s, "update_check", p.updateCheck, 0, 1) != 0;
   g_prefs = p;
 }
 
@@ -58,13 +59,14 @@ void prefs_save(er::Store* s) {
   s->setIntSetting("margin_px", p.margin);
   s->setIntSetting("justify", p.justify ? 1 : 0);
   s->setIntSetting("page_layout", p.pageLayout);
+  s->setIntSetting("update_check", p.updateCheck ? 1 : 0);
 }
 
 ThemeColors prefs_theme_colors() {
   int t = g_prefs.theme;
   if (t == THEME_SYSTEM) t = adw_style_manager_get_dark(adw_style_manager_get_default()) ? THEME_DARK : THEME_LIGHT;
   switch (t) {
-    case THEME_DARK: return {0xD6D6D6, 0x16161A};
+    case THEME_DARK: return {0xD6D6D6, 0x242424};  // libadwaita's dark window_bg_color, the library's background
     case THEME_SEPIA: return {0x4B3A2A, 0xF3E9D2};
     default: return {0x1C1C1C, 0xFFFFFF};
   }

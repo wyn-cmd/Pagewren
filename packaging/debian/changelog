@@ -1,3 +1,10 @@
+pagewren (0.7.0-1) unstable; urgency=medium
+
+  * Release 0.7.0: two-page spreads by default, spread-wide images, SVG images
+    and self-update.
+
+ -- Pagewren contributors <wyn-cmd@users.noreply.github.com>  Fri, 04 Dec 2026 12:00:00 +0000
+
 pagewren (0.6.2-1) unstable; urgency=medium
 
   * Release 0.6.2: AppImage builds and stylesheet lookup from relocated installs.
