@@ -322,3 +322,11 @@ Limits:
 ## 23. Release 0.6.0 (2026-12-02)
 
 Version bumped to 0.6.0 for the v2 work in sections 20 to 22: two-page spread, highlights and notes, and dictionary lookup. The release build compiles and `ctest` passes (store and dict). The RPM gains a `pagewren-wordnet` subpackage, and 128 and 256 px PNG icons are installed beside the SVG. The DEB does not include WordNet yet.
+
+## 27. Release 0.7.1 (2026-12-04)
+
+- A two-page spread no longer slides both pages on a flip turn. The right-hand page turns about the spine with perspective and a shadow: going forward the leaf shows the right half of the current spread, then the mirrored left half of the next one; going back plays the same turn in reverse. One-page flip turns and the crossfade fallback on slow frames are unchanged.
+- The "Two pages" minimum page-area width drops from 800 to 600 logical px, and "Automatic" from 1400 to 800. The reader window opens at 600 x 700, so the default "Two pages" setting shows a spread without resizing the window.
+- The accent colour (selection, active controls, focus rings, suggested-action buttons) is coral orange instead of libadwaita's blue, with white text: #D9532F in the light style and #E9663F in the dark style. It follows a change of the system style alongside the page theme.
+
+Limit: the spread flip and the accent colour have not been viewed in the real window. They were compiled and run, and the build and all four `ctest` tests pass.
