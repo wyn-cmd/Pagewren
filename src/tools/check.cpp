@@ -139,6 +139,11 @@ int main(int argc, char** argv) {
     int spreadPages = e.pageCount();
     int p0 = e.currentPage();
     CHECK(p0 % 2 == 0);  // a spread starts on an even page, so facing pages never straddle chapters oddly
+    {  // the first page sits on the right: the spread at the start has a blank left page
+      e.goToPage(0);
+      CHECK(e.currentPage() == 0 && e.pageSnippet(40).empty());
+      CHECK(e.goToPosition(pos));
+    }
     CHECK(e.nextPage());
     int p1 = e.currentPage();
     std::printf("spread: %d pages, turn %d -> %d\n", spreadPages, p0, p1);

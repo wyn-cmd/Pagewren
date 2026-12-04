@@ -18,6 +18,7 @@
 #include "prefs.h"
 #include "reader.h"
 #include "store.h"
+#include "updater.h"
 
 namespace {
 
@@ -569,6 +570,16 @@ void library_add_and_open(GtkApplication* app, er::Store* store, const std::vect
   (*sp)->addFiles(files);
 }
 
+bool library_window_hide() {
+  if (!g_window || !gtk_widget_get_visible(g_window)) return false;
+  gtk_widget_set_visible(g_window, FALSE);
+  return true;
+}
+
+void library_window_restore() {
+  if (g_window && !gtk_widget_get_visible(g_window)) gtk_window_present(GTK_WINDOW(g_window));
+}
+
 void library_window_show(GtkApplication* app, er::Store* store) {
   if (g_window) {
     gtk_window_present(GTK_WINDOW(g_window));
@@ -626,6 +637,7 @@ void library_window_show(GtkApplication* app, er::Store* store) {
   adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(lib->toasts), lib->stack);
   GtkWidget* view = adw_toolbar_view_new();
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
+  adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), updater_banner_new(GTK_WINDOW(lib->window), lib->store));
   adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), lib->toasts);
   adw_application_window_set_content(ADW_APPLICATION_WINDOW(lib->window), view);
 

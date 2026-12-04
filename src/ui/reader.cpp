@@ -15,6 +15,7 @@
 #include "annotate.h"
 #include "engine.h"
 #include "dict.h"
+#include "library.h"
 #include "pageview.h"
 #include "prefs.h"
 #include "store.h"
@@ -37,7 +38,7 @@ constexpr guint kHideSeconds = 3;       // controls hide after this long without
 constexpr int kColumnBase = 860;        // widest reading column (logical px) at the default text size
 constexpr int kColumnMin = 700;         // ... and the narrowest cap, for small text
 constexpr int kSpreadAutoWidth = 1400;  // logical px: "Automatic" shows two pages at least this wide ...
-constexpr int kSpreadMinWidth = 1000;   // ... and "Two pages" at least this wide (each page stays readable)
+constexpr int kSpreadMinWidth = 800;    // ... and "Two pages" at least this wide (each page stays readable)
 constexpr double kTopZone = 56;         // pointer this close to the top edge reveals the controls
 
 int nearestFontIndex(int px) {
@@ -49,6 +50,9 @@ int nearestFontIndex(int px) {
 
 // Open reader windows by canonical book path.
 std::map<std::string, GtkWidget*> g_windows;
+
+// True while the library window is hidden because a book is open; the last reader to close brings it back.
+bool g_libraryHidden = false;
 
 struct Want {
   int w = 0, h = 0, font = 0, margin = 0;
@@ -135,6 +139,11 @@ struct Reader : std::enable_shared_from_this<Reader> {
   // Pages in view: one, or two facing pages in a spread (the layout in effect, not the one wanted).
   int visiblePages() const { return applied.spread ? 2 : 1; }
 
+  // A spread opens with a blank left page so the first page sits on the right, like a book. The engine
+  // counts that blank page; the page numbers shown do not.
+  int leadPages() const { return applied.spread ? 1 : 0; }
+  int shownPage(int enginePage) const { return std::max(enginePage, leadPages()) - leadPages() + 1; }
+
   bool spreadMarked() {
     int cur = engine.currentPage();
     for (int i = 0; i < visiblePages(); ++i)
@@ -144,9 +153,9 @@ struct Reader : std::enable_shared_from_this<Reader> {
 
   void updatePageLabel() {
     int cur = engine.currentPage(), total = engine.pageCount();
-    std::string s = std::to_string(cur + 1);
-    if (visiblePages() == 2 && cur + 2 <= total) s += "–" + std::to_string(cur + 2);
-    s += " / " + std::to_string(total);
+    std::string s = std::to_string(shownPage(cur));
+    if (visiblePages() == 2 && cur >= leadPages() && cur + 2 <= total) s += "–" + std::to_string(shownPage(cur) + 1);
+    s += " / " + std::to_string(std::max(1, total - leadPages()));
     gtk_label_set_text(GTK_LABEL(pageLabel), s.c_str());
     if (bmButton) {
       updatingBm = true;
@@ -706,7 +715,7 @@ void Reader::toggleBookmark() {
       if (marksPage[i] >= cur && marksPage[i] < cur + visiblePages()) store->removeBookmark(marks[i].id);
   } else {
     std::string snippet = engine.pageSnippet(90);
-    if (snippet.empty()) snippet = "Page " + std::to_string(cur + 1);  // an image-only page has no text
+    if (snippet.empty()) snippet = "Page " + std::to_string(shownPage(cur));  // an image-only page has no text
     store->addBookmark(key, engine.position(), chapterForPage(cur), snippet);
   }
   recomputeMarks();
@@ -751,7 +760,7 @@ void Reader::rebuildBookmarks() {
     adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(row), 2);
     adw_action_row_set_title_lines(ADW_ACTION_ROW(row), 1);
     gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
-    GtkWidget* page = gtk_label_new(marksPage[i] >= 0 ? std::to_string(marksPage[i] + 1).c_str() : "");
+    GtkWidget* page = gtk_label_new(marksPage[i] >= 0 ? std::to_string(shownPage(marksPage[i])).c_str() : "");
     gtk_widget_add_css_class(page, "dim-label");
     gtk_widget_add_css_class(page, "numeric");
     adw_action_row_add_suffix(ADW_ACTION_ROW(row), page);
@@ -809,7 +818,7 @@ void Reader::rebuildNotes() {
                   int(c.g * 255), int(c.b * 255));
     gtk_label_set_markup(GTK_LABEL(swatch), mark);
     adw_action_row_add_prefix(ADW_ACTION_ROW(row), swatch);
-    GtkWidget* pg = gtk_label_new(hlFirst[i] >= 0 ? std::to_string(hlFirst[i] + 1).c_str() : "");
+    GtkWidget* pg = gtk_label_new(hlFirst[i] >= 0 ? std::to_string(shownPage(hlFirst[i])).c_str() : "");
     gtk_widget_add_css_class(pg, "dim-label");
     gtk_widget_add_css_class(pg, "numeric");
     adw_action_row_add_suffix(ADW_ACTION_ROW(row), pg);
@@ -1065,6 +1074,10 @@ void windowDestroyed(GtkWidget*, gpointer data) {
   r->closed = true;
   auto it = g_windows.find(r->key);
   if (it != g_windows.end() && it->second == r->window) g_windows.erase(it);
+  if (g_windows.empty() && g_libraryHidden) {
+    g_libraryHidden = false;
+    library_window_restore();
+  }
   if (r->resizeTimer) { g_source_remove(r->resizeTimer); r->resizeTimer = 0; }
   if (r->spinnerTimer) { g_source_remove(r->spinnerTimer); r->spinnerTimer = 0; }
   if (r->hideTimer) { g_source_remove(r->hideTimer); r->hideTimer = 0; }
@@ -1277,6 +1290,7 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
 
   g_windows[r->key] = r->window;
   gtk_window_present(GTK_WINDOW(r->window));
+  if (library_window_hide()) g_libraryHidden = true;  // no library behind the page while reading
   gtk_widget_grab_focus(r->area);
   r->showControls();  // visible for a few seconds so people see them, then they hide
   return r->window;

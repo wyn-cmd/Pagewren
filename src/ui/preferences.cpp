@@ -6,10 +6,13 @@
 
 #include "prefs.h"
 #include "store.h"
+#include "updater.h"
+#include "version.h"
 
 namespace {
 
 AdwDialog* g_dialog = nullptr;
+GtkWidget* g_checkRow = nullptr;  // the "Check now" row while the dialog is open
 er::Store* g_store = nullptr;
 
 GtkWidget* comboRow(const char* title, const char* subtitle, const char* const* items, int selected,
@@ -71,7 +74,7 @@ void preferences_show(GtkWidget* parent, er::Store* store) {
 
   static const char* const layouts[] = {"Automatic", "One page", "Two pages", nullptr};
   adw_preferences_group_add(ADW_PREFERENCES_GROUP(appearance),
-      comboRow("Pages", "Two facing pages like an open book. Automatic uses two in a wide window; \"Two pages\" does so in any window wide enough to fit them.",
+      comboRow("Pages", "Two facing pages like an open book. The first page sits on the right, as in a printed book. Automatic uses two in a wide window; \"Two pages\" does so in any window wide enough to fit them.",
                layouts, p.pageLayout, [](int v) {
         prefs().pageLayout = v;
         prefs_changed(g_store);
@@ -106,12 +109,40 @@ void preferences_show(GtkWidget* parent, er::Store* store) {
   }), nullptr);
   adw_preferences_group_add(ADW_PREFERENCES_GROUP(text), just);
 
+  GtkWidget* updates = adw_preferences_group_new();
+  adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(updates), "Updates");
+  GtkWidget* auto_ = adw_switch_row_new();
+  adw_preferences_row_set_title(ADW_PREFERENCES_ROW(auto_), "Check for updates");
+  adw_action_row_set_subtitle(ADW_ACTION_ROW(auto_),
+                              "About once a day, Pagewren asks GitHub for the latest release and offers it in the library window. Nothing is installed until you click Update.");
+  adw_switch_row_set_active(ADW_SWITCH_ROW(auto_), p.updateCheck);
+  g_signal_connect(auto_, "notify::active", G_CALLBACK(+[](GObject* o, GParamSpec*, gpointer) {
+    prefs().updateCheck = adw_switch_row_get_active(ADW_SWITCH_ROW(o));
+    prefs_changed(g_store);
+  }), nullptr);
+  adw_preferences_group_add(ADW_PREFERENCES_GROUP(updates), auto_);
+  GtkWidget* now = adw_action_row_new();
+  adw_preferences_row_set_title(ADW_PREFERENCES_ROW(now), "Check now");
+  adw_action_row_set_subtitle(ADW_ACTION_ROW(now), (std::string("This is Pagewren ") + er::version()).c_str());
+  GtkWidget* nowButton = gtk_button_new_with_label("Check");
+  gtk_widget_set_valign(nowButton, GTK_ALIGN_CENTER);
+  adw_action_row_add_suffix(ADW_ACTION_ROW(now), nowButton);
+  g_checkRow = now;
+  g_signal_connect(nowButton, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) {
+    if (g_checkRow) adw_action_row_set_subtitle(ADW_ACTION_ROW(g_checkRow), "Checking…");
+    updater_check_now(g_store, [](const char* status, void*) {
+      if (g_checkRow) adw_action_row_set_subtitle(ADW_ACTION_ROW(g_checkRow), status);  // null once the dialog has closed
+    }, nullptr);
+  }), nullptr);
+  adw_preferences_group_add(ADW_PREFERENCES_GROUP(updates), now);
+
   GtkWidget* page = adw_preferences_page_new();
   adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(appearance));
   adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(text));
+  adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(updates));
   g_dialog = adw_preferences_dialog_new();
   adw_dialog_set_title(g_dialog, "Preferences");
   adw_preferences_dialog_add(ADW_PREFERENCES_DIALOG(g_dialog), ADW_PREFERENCES_PAGE(page));
-  g_signal_connect(g_dialog, "closed", G_CALLBACK(+[](AdwDialog*, gpointer) { g_dialog = nullptr; }), nullptr);
+  g_signal_connect(g_dialog, "closed", G_CALLBACK(+[](AdwDialog*, gpointer) { g_dialog = nullptr; g_checkRow = nullptr; }), nullptr);
   adw_dialog_present(g_dialog, parent);
 }
