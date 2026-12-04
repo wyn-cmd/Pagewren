@@ -37,8 +37,8 @@ constexpr gint64 kVelocityWindowUs = 120 * 1000;  // release speed is measured o
 constexpr guint kHideSeconds = 3;       // controls hide after this long without activity
 constexpr int kColumnBase = 860;        // widest reading column (logical px) at the default text size
 constexpr int kColumnMin = 700;         // ... and the narrowest cap, for small text
-constexpr int kSpreadAutoWidth = 1400;  // logical px: "Automatic" shows two pages at least this wide ...
-constexpr int kSpreadMinWidth = 800;    // ... and "Two pages" at least this wide (each page stays readable)
+constexpr int kSpreadAutoWidth = 800;   // logical px: "Automatic" shows two pages at least this wide ...
+constexpr int kSpreadMinWidth = 600;    // ... and "Two pages" at least this wide (each page stays readable)
 constexpr double kTopZone = 56;         // pointer this close to the top edge reveals the controls
 
 int nearestFontIndex(int px) {
@@ -180,11 +180,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
     er_page_view_set_max_column(view, columnCap());
   }
 
-  // A flip turns about the left edge of the page: for a spread that would swing both pages, so slide.
-  ErTurnStyle turnStyle() const {
-    ErTurnStyle st = static_cast<ErTurnStyle>(prefs().turnStyle);
-    return (st == ER_TURN_FLIP && visiblePages() == 2) ? ER_TURN_SLIDE : st;
-  }
+  ErTurnStyle turnStyle() const { return static_cast<ErTurnStyle>(prefs().turnStyle); }
 
   // The column is as wide as a comfortable line, in proportion to the text size, so a docked sidebar
   // fits beside it without changing the layout in any window wide enough for both.
@@ -228,6 +224,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
   void show(int dir) {
     GdkTexture* t = renderTexture();
     if (dir != 0 && er_page_view_has_page(view) && prefs_animations_on()) {
+      er_page_view_set_spread(view, visiblePages() == 2);
       er_page_view_begin(view, t, dir, turnStyle());
       er_page_view_finish(view, TRUE);
     } else {
@@ -277,7 +274,8 @@ struct Reader : std::enable_shared_from_this<Reader> {
       }
     }
     if (pending) {
-      cairo_set_source_rgba(cr, 0.21, 0.52, 0.89, 0.32);
+      uint32_t ac = prefs_accent_color();  // the pending selection takes the accent colour
+      cairo_set_source_rgba(cr, ((ac >> 16) & 255) / 255.0, ((ac >> 8) & 255) / 255.0, (ac & 255) / 255.0, 0.32);
       for (auto& r : engine.rangeRects(pending->start, pending->end)) {
         cairo_rectangle(cr, r.x, r.y, r.w, r.h);
         cairo_fill(cr);
@@ -477,6 +475,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
       return;
     }
     GdkTexture* t = renderTexture();
+    er_page_view_set_spread(view, visiblePages() == 2);
     er_page_view_begin(view, t, dir, turnStyle());
     g_object_unref(t);
     dragging = true;
@@ -1126,7 +1125,7 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   }
 
   r->window = adw_application_window_new(gapp);
-  gtk_window_set_default_size(GTK_WINDOW(r->window), 900, 700);
+  gtk_window_set_default_size(GTK_WINDOW(r->window), kSpreadMinWidth, 700);  // just wide enough for two pages
   gtk_window_set_title(GTK_WINDOW(r->window), "Pagewren");
 
   // Page area, with "opening" and "error" pages laid over it. The area stays mapped so it gets
