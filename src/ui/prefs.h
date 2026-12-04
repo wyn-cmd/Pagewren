@@ -41,6 +41,9 @@ ThemeColors prefs_theme_colors();
 // (GNOME's reduce-motion setting turns gtk-enable-animations off).
 bool prefs_animations_on();
 
+// The accent colour for the current style, as 0xRRGGBB: coral orange.
+uint32_t prefs_accent_color();
+
 // Sets the application colour scheme from the theme and starts following the system style once.
 void prefs_apply_scheme();
 

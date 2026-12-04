@@ -1,3 +1,9 @@
+pagewren (0.7.1-1) unstable; urgency=medium
+
+  * Release 0.7.1: book flip in spreads and a coral accent colour.
+
+  -- Pagewren contributors <wyn-cmd@users.noreply.github.com>  Fri, 04 Dec 2026 12:00:00 +0000
+
 pagewren (0.7.0-1) unstable; urgency=medium
 
   * Release 0.7.0: two-page spreads by default, spread-wide images, SVG images

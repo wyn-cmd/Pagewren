@@ -19,6 +19,7 @@ struct _ErPageView {
   ErPageViewWidth widthCb;
   gpointer widthData;
   int maxColumn;           // 0: the column fills the widget
+  gboolean spread;         // the textures are two facing pages: a flip turns the right-hand page about the spine
   int reportedW, reportedH;
   GdkRGBA bg;
 };
@@ -133,6 +134,46 @@ void snapshot(GtkWidget* w, GtkSnapshot* s) {
     gtk_snapshot_translate(s, pt(offOther, 0));
     gtk_snapshot_append_texture(s, v->other, &r);
     gtk_snapshot_restore(s);
+  } else if (v->spread) {
+    // Book flip: the right-hand page turns about the spine in the middle. Going forward, the leaf shows the
+    // right half of the current spread, then (past edge-on) the left half of the next one, mirrored. Going
+    // back is the same turn played in reverse. Underneath sit the left half of the earlier spread and the
+    // right half of the later one.
+    bool fwd = v->dir > 0;
+    GdkTexture* early = fwd ? v->cur : v->other;
+    GdkTexture* late = fwd ? v->other : v->cur;
+    float theta = 180.0f * (fwd ? p : 1 - p);  // 0: leaf lies on the right, 180: on the left
+    float half = W / 2;
+    graphene_rect_t left = GRAPHENE_RECT_INIT(0, 0, half, H), right = GRAPHENE_RECT_INIT(half, 0, half, H);
+    if (early) {
+      gtk_snapshot_push_clip(s, &left);
+      gtk_snapshot_append_texture(s, early, &r);
+      gtk_snapshot_pop(s);
+    }
+    if (late) {
+      gtk_snapshot_push_clip(s, &right);
+      gtk_snapshot_append_texture(s, late, &r);
+      gtk_snapshot_pop(s);
+    }
+    float lift = std::sin(theta * float(G_PI) / 180.0f);
+    shade(s, theta < 90 ? &right : &left, 0.3f * lift);  // shadow cast on the page the leaf is over
+    gtk_snapshot_save(s);
+    gtk_snapshot_translate(s, pt(half, H / 2));
+    gtk_snapshot_perspective(s, 2 * W);
+    gtk_snapshot_rotate_3d(s, -theta, graphene_vec3_y_axis());
+    gtk_snapshot_translate(s, pt(-half, -H / 2));
+    gtk_snapshot_push_clip(s, &right);
+    if (theta < 90) {
+      if (early) gtk_snapshot_append_texture(s, early, &r);
+    } else if (late) {
+      gtk_snapshot_translate(s, pt(half, 0));
+      gtk_snapshot_scale(s, -1, 1);
+      gtk_snapshot_translate(s, pt(-half, 0));
+      gtk_snapshot_append_texture(s, late, &r);
+    }
+    gtk_snapshot_pop(s);
+    shade(s, &right, 0.28f * lift);
+    gtk_snapshot_restore(s);
   } else {
     // 3D flip about the left (spine) edge. Forward: the current page turns away over a static next
     // page. Back: the previous page turns in over the static current page.
@@ -239,6 +280,8 @@ void er_page_view_set_width_callback(ErPageView* v, ErPageViewWidth cb, gpointer
   v->widthCb = cb;
   v->widthData = data;
 }
+
+void er_page_view_set_spread(ErPageView* v, gboolean spread) { v->spread = spread; }
 
 void er_page_view_set_max_column(ErPageView* v, int width) {
   if (v->maxColumn == width) return;
