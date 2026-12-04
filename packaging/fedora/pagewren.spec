@@ -1,5 +1,5 @@
 Name:           pagewren
-Version:        0.6.2
+Version:        0.7.0
 Release:        1%{?dist}
 Summary:        Lightweight e-book reader (EPUB, MOBI, AZW3) for Linux
 
@@ -95,6 +95,9 @@ fi
 %{_datadir}/pagewren/dictionaries/wordnet/
 
 %changelog
+* Fri Dec 04 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.7.0-1
+- Release 0.7.0: two-page spreads by default, spread-wide images, SVG images and self-update
+
 * Thu Dec 03 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.6.2-1
 - Release 0.6.2: AppImage builds and stylesheet lookup from relocated installs
 

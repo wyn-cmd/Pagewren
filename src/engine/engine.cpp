@@ -108,6 +108,14 @@ std::string toUtf8(const lString32& s) { return UnicodeToUtf8(s).c_str(); }
 // The stylesheet crengine applies under the book's own CSS.
 std::string styleSheetFor(const std::string& base, const EngineSettings& s, const std::string& face) {
   std::string css = base;
+  // A spread starts on an even page, so a blank page ahead of the text puts the first real page on the right.
+  // Filler pages around a spread-wide image (see settleWide) exist only in a spread.
+  css += "\nerfill { display: none; }\n";
+  if (s.spread) {
+    css += "\nbody::before { content: \"\\00A0\"; display: block; page-break-after: always; }\n";
+    css += "img.er-wide { display: block; page-break-before: always; page-break-after: always; }\n";
+    css += "erfill.post, erfill.pre-on { display: block; page-break-before: always; page-break-after: always; }\n";
+  }
   if (s.justify) css += "\nbody, p, div { text-align: justify; }\n";
   if (s.forceFont && !face.empty()) css += "\nbody, body * { font-family: \"" + face + "\" !important; }\n";
   // A book that paints its own page (Project Gutenberg sets body { background-color: white; color: black })
@@ -124,14 +132,110 @@ std::string styleSheetFor(const std::string& base, const EngineSettings& s, cons
 
 }  // namespace
 
+// An image wide enough to deserve both pages of a spread. Around it the document gets two filler elements
+// (erfill, a name no book uses, so saved positions keep their paths): "post" is the blank right page, and
+// "pre" is switched on when the image would otherwise land on a right page.
+struct WideImage {
+  ldomXPointer img, pre;
+  bool preOn = false;
+  int page = -1;  // page of the image in the current spread layout
+};
+
+constexpr int kWideMinWidth = 900;     // natural size of an image that counts as spread-wide ...
+constexpr int kWideMinHeight = 400;
+constexpr double kWideAspect = 1.3;    // ... and its width over height
+
 struct Engine::Impl {
   std::unique_ptr<LVDocView> view;
   int w = 0, h = 0;
   EngineSettings cur;
   std::string baseCss, face;
   bool stale = true;  // layout out of date (new document or new viewport)
+  bool scanned = false;  // wide images found and their filler elements inserted
+  std::vector<WideImage> wide;
+
   void ensureLayout() {
-    if (view && stale) { view->Render(); stale = false; }
+    if (!view || !stale) return;
+    if (cur.spread && !scanned) scanWide();
+    view->Render();
+    stale = false;
+    if (!wide.empty()) settleWide();
+  }
+
+  void relayout() {
+    view->getDocument()->forceReinitStyles();
+    view->requestRender();
+    view->Render();
+  }
+
+  static void collectImages(ldomNode* n, std::vector<ldomNode*>& out) {
+    if (!n || !n->isElement()) return;
+    if (n->getNodeName() == lString32("img")) out.push_back(n);
+    for (int i = 0, c = n->getChildCount(); i < c; ++i) collectImages(n->getChildNode(i), out);
+  }
+
+  // Finds the wide images once and gives each its filler elements.
+  void scanWide() {
+    scanned = true;
+    ldomDocument* doc = view->getDocument();
+    std::vector<ldomNode*> imgs;
+    collectImages(doc->getRootNode(), imgs);
+    lUInt16 fill = doc->getElementNameIndex(U"erfill"), cls = doc->getAttrNameIndex(U"class");
+    for (ldomNode* img : imgs) {
+      LVImageSourceRef src = img->getObjectImageSource();
+      if (src.isNull()) continue;
+      int iw = src->GetWidth(), ih = src->GetHeight();
+      if (iw < kWideMinWidth || ih < kWideMinHeight || double(iw) < kWideAspect * ih) continue;
+      ldomNode* parent = img->getParentNode();
+      if (!parent) continue;
+      img->setAttributeValue(LXML_NS_NONE, cls, U"er-wide");
+      int at = img->getNodeIndex();
+      ldomNode* post = parent->insertChildElement(at + 1, LXML_NS_NONE, fill);
+      post->setAttributeValue(LXML_NS_NONE, cls, U"post");
+      post->insertChildText(lString32(U"\x00A0"));
+      ldomNode* pre = parent->insertChildElement(at, LXML_NS_NONE, fill);
+      pre->setAttributeValue(LXML_NS_NONE, cls, U"pre");
+      pre->insertChildText(lString32(U"\x00A0"));
+      WideImage wi;
+      wi.img = ldomXPointer(img, 0);
+      wi.pre = ldomXPointer(pre, 0);
+      wide.push_back(wi);
+    }
+  }
+
+  void setPre(WideImage& wi, bool on) {
+    ldomDocument* doc = view->getDocument();
+    wi.pre.getNode()->setAttributeValue(LXML_NS_NONE, doc->getAttrNameIndex(U"class"), on ? U"pre-on" : U"pre");
+    wi.preOn = on;
+  }
+
+  // A wide image takes a left page and its blank right page. The pages between the images do not depend on
+  // the fillers (each filler and image is set off by hard breaks), so one layout without the "pre" fillers
+  // tells which images are on a right page, and one more with them settles it.
+  void settleWide() {
+    if (!cur.spread) {
+      for (auto& wi : wide) wi.page = -1;
+      return;
+    }
+    bool reset = false;
+    for (auto& wi : wide)
+      if (wi.preOn) { setPre(wi, false); reset = true; }
+    if (reset) relayout();
+    int shift = 0;
+    bool any = false;
+    for (auto& wi : wide) {
+      int p = view->getBookmarkPage(wi.img, true);
+      if (p >= 0 && (p + shift) % 2 != 0) { setPre(wi, true); ++shift; any = true; }
+    }
+    if (any) relayout();
+    for (auto& wi : wide) wi.page = view->getBookmarkPage(wi.img, true);
+  }
+
+  const WideImage* wideAt(int page) const {
+    if (!cur.spread) return nullptr;
+    for (auto& wi : wide)
+      if (wi.page == page && page % 2 == 0) return &wi;
+    return nullptr;
   }
 };
 
@@ -213,7 +317,7 @@ void Engine::apply(int w, int h, const EngineSettings& s) {
   if (s.fontSizePx != c.fontSizePx) I.view->setFontSize(s.fontSizePx);
   if (s.marginPx != c.marginPx) I.view->setPageMargins(lvRect(s.marginPx, s.marginPx, s.marginPx, s.marginPx));
   if (s.lineSpacingPct != c.lineSpacingPct) I.view->setDefaultInterlineSpace(s.lineSpacingPct);
-  if (s.justify != c.justify || s.forceFont != c.forceFont || s.fontFamily != c.fontFamily ||
+  if (s.justify != c.justify || s.spread != c.spread || s.forceFont != c.forceFont || s.fontFamily != c.fontFamily ||
       s.textColor != c.textColor || s.backgroundColor != c.backgroundColor)
     I.view->setStyleSheet(lString8(styleSheetFor(I.baseCss, stored, I.face).c_str()));
   if (s.textColor != c.textColor) I.view->setTextColor(s.textColor);
@@ -263,6 +367,35 @@ void Engine::render(PageImage& out) {
   impl_->ensureLayout();
   LVColorDrawBuf buf(impl_->w, impl_->h, 32);
   impl_->view->Draw(buf, false);
+  if (const WideImage* wi = impl_->wideAt(impl_->view->getCurPage(true))) {
+    // A spread-wide image: replace the two pages with the image, fitted inside the margins.
+    LVImageSourceRef src = wi->img.getNode()->getObjectImageSource();
+    if (!src.isNull() && src->GetWidth() > 0 && src->GetHeight() > 0) {
+      int m = impl_->cur.marginPx, aw = std::max(1, impl_->w - 2 * m), ah = std::max(1, impl_->h - 2 * m);
+      double k = std::min(double(aw) / src->GetWidth(), double(ah) / src->GetHeight());
+      int dw = std::max(1, int(src->GetWidth() * k)), dh = std::max(1, int(src->GetHeight() * k));
+      buf.FillRect(0, 0, impl_->w, impl_->h, impl_->cur.backgroundColor);
+      buf.Draw(src, (impl_->w - dw) / 2, (impl_->h - dh) / 2, dw, dh, true);
+    }
+  }
+  if (impl_->cur.spread && !impl_->wideAt(impl_->view->getCurPage(true))) {
+    // A grey line down the middle, with a faint shadow either side, so two pages read as an open book.
+    auto mix = [&](double a) {  // the text colour over the background, a = how much text
+      uint32_t t = impl_->cur.textColor, b = impl_->cur.backgroundColor, out = 0;
+      for (int sh = 16; sh >= 0; sh -= 8) {
+        double c = double((b >> sh) & 255) * (1 - a) + double((t >> sh) & 255) * a;
+        out |= uint32_t(c + 0.5) << sh;
+      }
+      return out;
+    };
+    int mid = impl_->w / 2, thick = std::max(1, impl_->h / 600), reach = std::max(8, impl_->w / 70);
+    for (int d = 0; d < reach; ++d) {
+      uint32_t c = mix(0.07 * (1.0 - double(d) / reach));
+      buf.FillRect(mid - thick / 2 - d - 1, 0, mid - thick / 2 - d, impl_->h, c);
+      buf.FillRect(mid - thick / 2 + thick + d, 0, mid - thick / 2 + thick + d + 1, impl_->h, c);
+    }
+    buf.FillRect(mid - thick / 2, 0, mid - thick / 2 + thick, impl_->h, mix(0.28));
+  }
   out.width = impl_->w;
   out.height = impl_->h;
   out.stride = impl_->w * 4;
