@@ -63,6 +63,12 @@ jobs:
           cp "$HOME"/rpmbuild/RPMS/*/pagewren-[0-9]*.rpm dist/
           cp pagewren-*.tar.gz dist/
 
+      # Pagewren's updater downloads a file only when the release also carries <file>.sha256.
+      - name: Write checksums
+        run: |
+          cd dist
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:

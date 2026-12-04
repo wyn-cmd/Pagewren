@@ -18,7 +18,8 @@ struct Prefs {
   int lineSpacing = 100;          // percent, 100..200
   int margin = 48;                // CSS px, 16..120
   bool justify = false;
-  int pageLayout = 0;             // 0: two pages when the window is wide, 1: one page, 2: two pages when they fit
+  bool updateCheck = true;        // look for a newer release on GitHub about once a day
+  int pageLayout = 2;             // 0: two pages when the window is wide, 1: one page, 2: two pages when they fit
 };
 
 struct ThemeColors {
