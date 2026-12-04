@@ -51,6 +51,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.7.1" date="2026-12-04">
+      <description>
+        <p>Release 0.7.1: the right-hand page of a spread flips about the spine, and the accent colour is coral orange.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-04">
       <description>
         <p>Release 0.7.0: two-page spreads by default, spread-wide images, SVG images and self-update.</p>

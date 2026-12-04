@@ -28,6 +28,9 @@ void er_page_view_finish(ErPageView* v, gboolean commit);
 void er_page_view_complete(ErPageView* v, gboolean commit);
 gboolean er_page_view_in_transition(ErPageView* v);  // begun and not yet finished or completed
 
+// Whether the textures are two facing pages. A flip then turns the right-hand page about the spine.
+void er_page_view_set_spread(ErPageView* v, gboolean spread);
+
 // The page is a column centred in the widget and at most this wide (logical px); 0 means full width.
 // The resize callback reports the column size, so widening or narrowing the widget around a column
 // that keeps its size reports nothing. Changing the cap may report a new size.

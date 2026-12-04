@@ -2,6 +2,7 @@
 #include "prefs.h"
 
 #include <algorithm>
+#include <cstdio>
 
 #include "reader.h"
 #include "store.h"
@@ -79,6 +80,30 @@ bool prefs_animations_on() {
   return on;
 }
 
+uint32_t prefs_accent_color() {
+  return adw_style_manager_get_dark(adw_style_manager_get_default()) ? 0xE9663F : 0xD9532F;
+}
+
+namespace {
+
+// The accent (selection, active controls, focus rings, suggested-action buttons) as coral orange, replacing
+// libadwaita's blue, with white text on it. A little lighter in the dark style.
+void apply_accent() {
+  static GtkCssProvider* provider = nullptr;
+  if (!provider) {
+    provider = gtk_css_provider_new();
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(provider),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  }
+  char css[160];
+  std::snprintf(css, sizeof css,
+                "@define-color accent_bg_color #%06X;\n@define-color accent_color #%06X;\n@define-color accent_fg_color #FFFFFF;\n",
+                prefs_accent_color(), prefs_accent_color());
+  gtk_css_provider_load_from_string(provider, css);
+}
+
+}  // namespace
+
 void prefs_apply_scheme() {
   AdwStyleManager* m = adw_style_manager_get_default();
   static bool following = false;
@@ -86,6 +111,7 @@ void prefs_apply_scheme() {
     following = true;
     // With "system" the page colours depend on the desktop style: re-flow when it changes.
     g_signal_connect(m, "notify::dark", G_CALLBACK(+[](GObject*, GParamSpec*, gpointer) {
+      apply_accent();
       if (g_prefs.theme == THEME_SYSTEM) reader_prefs_changed();
     }), nullptr);
   }
@@ -93,6 +119,7 @@ void prefs_apply_scheme() {
   if (g_prefs.theme == THEME_LIGHT || g_prefs.theme == THEME_SEPIA) scheme = ADW_COLOR_SCHEME_FORCE_LIGHT;
   else if (g_prefs.theme == THEME_DARK) scheme = ADW_COLOR_SCHEME_FORCE_DARK;
   adw_style_manager_set_color_scheme(m, scheme);
+  apply_accent();
 }
 
 void prefs_changed(er::Store* store) {
