@@ -56,7 +56,7 @@ void preferences_show(GtkWidget* parent, er::Store* store) {
   adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(appearance), "Appearance");
   static const char* const themes[] = {"Follow system", "Light", "Dark", "Sepia", nullptr};
   adw_preferences_group_add(ADW_PREFERENCES_GROUP(appearance),
-      comboRow("Theme", "Changes the whole app. Sepia uses the light style.", themes, p.theme, [](int v) {
+      comboRow("Theme", "Sets the app style and the default page colours. A book can have its own theme from the reader header. Sepia uses the light style.", themes, p.theme, [](int v) {
         prefs().theme = v;
         prefs_changed(g_store);
       }));

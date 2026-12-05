@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <ctime>
 #include <cstdlib>
 #include <filesystem>
 #include <map>
@@ -26,6 +28,11 @@ namespace {
 
 constexpr int kFontLadder[] = {14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48};  // CSS px
 constexpr int kFontCount = sizeof(kFontLadder) / sizeof(kFontLadder[0]);
+
+// Reading statistics: a gap this long between page changes is a pause and starts a new session.
+constexpr double kPauseSeconds = 300;
+// A book counts as finished at the library's threshold (99.5 percent read).
+constexpr double kFinishedFraction = 0.995;
 constexpr int kDefaultFont = 22;
 constexpr guint kResizeDebounceMs = 150;  // one-shot, armed only while the window is being resized
 constexpr guint kSpinnerDelayMs = 250;    // show "busy" only if layout takes longer than this
@@ -95,6 +102,8 @@ struct Reader : std::enable_shared_from_this<Reader> {
 
   GtkWidget *window = nullptr, *area = nullptr, *split = nullptr, *tocList = nullptr, *pageButton = nullptr;
   GtkWidget* jumpEntry = nullptr;  // the jump box, in the page button's popover
+  GtkWidget* themeButton = nullptr;  // this book's theme, in its popover
+  std::vector<GtkWidget*> themeChecks;  // index i is the value i - 1 (-1 is the app setting)
   GtkWidget* toolbar = nullptr;
   ErPageView* view = nullptr;
   GtkWidget *side = nullptr, *sideStack = nullptr, *bmStack = nullptr, *bmList = nullptr, *bmButton = nullptr;
@@ -127,6 +136,24 @@ struct Reader : std::enable_shared_from_this<Reader> {
   bool closed = false, busy = false, opened = false;
   int scale = 1;
   int fontIdx = 4;
+  int themeOverride = -1;  // this book's theme (a PrefTheme value), or -1 to follow the app setting
+  int effectiveTheme() const { return themeOverride >= 0 ? themeOverride : prefs().theme; }
+
+  // ---- reading statistics ----
+  std::optional<int64_t> session;                    // the current sitting in the store
+  std::chrono::steady_clock::time_point lastChange;  // when the page last changed (set on first open)
+  // Records a page change: the pages read (0 for a backward move or a jump), and the time since the last
+  // change when that gap was not a pause. A pause starts a new session.
+  void noteReading(int pages) {
+    if (!store || !opened) return;
+    auto now = std::chrono::steady_clock::now();
+    double gap = std::chrono::duration<double>(now - lastChange).count();
+    int seconds = 0;
+    if (gap <= kPauseSeconds) seconds = static_cast<int>(std::lround(gap));
+    else session.reset();
+    lastChange = now;
+    session = store->recordReading(session, key, std::time(nullptr), seconds, pages);
+  }
   Want want, applied;
   guint resizeTimer = 0, spinnerTimer = 0, hideTimer = 0;
   bool overHeader = false;
@@ -148,6 +175,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
     int pages = engine.pageCount();
     double progress = pages > 1 ? double(engine.currentPage()) / (pages - 1) : 0;
     store->saveBookState(key, {engine.position(), progress});
+    if (progress >= kFinishedFraction) store->markFinished(key, std::time(nullptr));
   }
 
   // Pages in view: one, or two facing pages in a spread (the layout in effect, not the one wanted).
@@ -600,7 +628,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
   }
 
   Want makeWant(int w, int h) const {
-    ThemeColors c = prefs_theme_colors();
+    ThemeColors c = prefs_theme_colors_for(effectiveTheme());
     Want n;
     n.w = w;
     n.h = h;
@@ -629,6 +657,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
   // ---- controls (header bar) that hide while reading ----
   void armHide() {
     if (pageButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(pageButton))) return;  // the jump box is open
+    if (themeButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(themeButton))) return;  // the theme popover is open
     if (hideTimer) g_source_remove(hideTimer);
     hideTimer = g_timeout_add_seconds(kHideSeconds, hideCb, this);
   }
@@ -656,6 +685,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
 
   void afterMove() {
     rerender();
+    noteReading(0);
     saveState();
   }
 
@@ -664,6 +694,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
     er_page_view_complete(view, TRUE);  // a turn still animating snaps to its end first
     if (!(dir > 0 ? engine.nextPage() : engine.prevPage())) return;
     show(dir);
+    noteReading(dir > 0 ? visiblePages() : 0);
     saveState();
   }
 
@@ -705,7 +736,10 @@ struct Reader : std::enable_shared_from_this<Reader> {
       updatePageLabel();
     }
     er_page_view_finish(view, commit);
-    if (commit) saveState();
+    if (commit) {
+      noteReading(dragDir > 0 ? visiblePages() : 0);
+      saveState();
+    }
   }
 
   void jumpToPage(int p) {
@@ -770,10 +804,27 @@ struct Reader : std::enable_shared_from_this<Reader> {
     idx = std::max(0, std::min(idx, kFontCount - 1));
     if (idx == fontIdx) return;
     fontIdx = idx;
-    if (store) store->setIntSetting("font_px", kFontLadder[fontIdx]);
+    if (store) {
+      store->setBookIntSetting(key, "font_px", kFontLadder[fontIdx]);
+      store->setIntSetting("font_px", kFontLadder[fontIdx]);  // the default for books without their own size
+    }
     er_page_view_set_max_column(view, columnCap());  // may report a new column size, which re-flows
     want = makeWant(want.w, want.h);
     pump();
+  }
+
+  // This book's theme: a PrefTheme value, or -1 to follow the app setting. Page colours only: the
+  // window keeps the app's colour scheme, which libadwaita sets for the whole app.
+  void setThemeOverride(int t) {
+    themeOverride = t;
+    if (store) {
+      if (t >= 0) store->setBookIntSetting(key, "theme", t);
+      else store->removeBookIntSetting(key, "theme");
+    }
+    prefsChanged();
+  }
+  void syncThemeChecks() {
+    if (themeChecks.size() == 5) gtk_check_button_set_active(GTK_CHECK_BUTTON(themeChecks[themeOverride + 1]), TRUE);
   }
 
   void pump();  // defined below: needs the task callbacks
@@ -826,6 +877,7 @@ void jobDone(GObject*, GAsyncResult*, gpointer data) {
       return;
     }
     r->opened = true;
+    r->lastChange = std::chrono::steady_clock::now();
     std::string t = r->engine.title();
     if (t.empty()) t = std::filesystem::path(r->path).stem().string();
     adw_window_title_set_title(r->title, t.c_str());
@@ -1401,6 +1453,8 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   r->fontIdx = nearestFontIndex(kDefaultFont);
   if (store) {
     if (auto f = store->intSetting("font_px")) r->fontIdx = nearestFontIndex(*f);
+    if (auto f = store->bookIntSetting(r->key, "font_px")) r->fontIdx = nearestFontIndex(*f);  // this book's own size
+    if (auto t = store->bookIntSetting(r->key, "theme")) r->themeOverride = std::clamp(*t, 0, 3);
     if (auto st = store->bookState(r->key)) r->startPos = st->position;
   }
 
@@ -1412,7 +1466,7 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   // its size (and the first layout can start) while the "opening" page is showing.
   r->area = er_page_view_new();
   r->view = ER_PAGE_VIEW(r->area);
-  er_page_view_set_background(r->view, prefs_theme_colors().background);
+  er_page_view_set_background(r->view, prefs_theme_colors_for(r->effectiveTheme()).background);
   er_page_view_set_max_column(r->view, r->columnCap());
   er_page_view_set_resize_callback(r->view, resizeCb, r.get());
   er_page_view_set_width_callback(r->view, widthCb, r.get());
@@ -1474,6 +1528,41 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
     gtk_widget_remove_css_class(k->jumpEntry, "error");
   }), r.get());
   adw_header_bar_pack_end(ADW_HEADER_BAR(header), r->pageButton);
+  // This book's theme: the app setting, or one theme for this book alone.
+  r->themeButton = gtk_menu_button_new();
+  gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(r->themeButton), "preferences-desktop-theme-symbolic");
+  gtk_widget_set_tooltip_text(r->themeButton, "Theme for this book");
+  GtkWidget* themeBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+  gtk_widget_set_margin_top(themeBox, 12);
+  gtk_widget_set_margin_bottom(themeBox, 12);
+  gtk_widget_set_margin_start(themeBox, 12);
+  gtk_widget_set_margin_end(themeBox, 12);
+  GtkWidget* themeHint = gtk_label_new("Theme for this book");
+  gtk_widget_add_css_class(themeHint, "dim-label");
+  gtk_box_append(GTK_BOX(themeBox), themeHint);
+  static const char* const kThemeNames[] = {"App setting", "Follow system", "Light", "Dark", "Sepia"};
+  GtkWidget* group = nullptr;
+  for (int i = 0; i < 5; ++i) {
+    GtkWidget* check = gtk_check_button_new_with_label(kThemeNames[i]);
+    if (group) gtk_check_button_set_group(GTK_CHECK_BUTTON(check), GTK_CHECK_BUTTON(group));
+    else group = check;
+    g_object_set_data(G_OBJECT(check), "theme", GINT_TO_POINTER(i - 1));
+    g_signal_connect(check, "toggled", G_CALLBACK(+[](GtkCheckButton* b, gpointer d) {
+      if (!gtk_check_button_get_active(b)) return;
+      Reader* k = static_cast<Reader*>(d);
+      int v = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "theme"));
+      if (v != k->themeOverride) k->setThemeOverride(v);
+    }), r.get());
+    gtk_box_append(GTK_BOX(themeBox), check);
+    r->themeChecks.push_back(check);
+  }
+  GtkWidget* themePopover = gtk_popover_new();
+  gtk_popover_set_child(GTK_POPOVER(themePopover), themeBox);
+  gtk_menu_button_set_popover(GTK_MENU_BUTTON(r->themeButton), themePopover);
+  g_signal_connect(r->themeButton, "notify::active", G_CALLBACK(+[](GObject* o, GParamSpec*, gpointer d) {
+    if (gtk_menu_button_get_active(GTK_MENU_BUTTON(o))) static_cast<Reader*>(d)->syncThemeChecks();
+  }), r.get());
+  adw_header_bar_pack_end(ADW_HEADER_BAR(header), r->themeButton);
   GtkWidget* prefsButton = gtk_button_new_from_icon_name("preferences-system-symbolic");
   gtk_widget_set_tooltip_text(prefsButton, "Preferences (Ctrl+,)");
   g_signal_connect_swapped(prefsButton, "clicked", G_CALLBACK(+[](gpointer d) {
