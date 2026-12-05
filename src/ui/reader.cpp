@@ -101,6 +101,16 @@ struct Reader : std::enable_shared_from_this<Reader> {
   int64_t activeHl = 0;                  // highlight the popover is for; 0: the pending selection
   bool selecting = false;
   double selX0 = 0, selY0 = 0;
+  // ---- find in book (Ctrl+F) ----
+  GtkWidget *findBar = nullptr, *findEntry = nullptr, *findLabel = nullptr;
+  std::optional<er::TextRange> findHit;  // the current match, painted over the page
+  std::string findOrigin;                // where the search began: typing searches forward from here
+  // ---- editing a highlight's range ----
+  int64_t editingHl = 0;                 // highlight being edited; 0: none
+  std::optional<er::TextRange> editPreview;  // its range as edited so far
+  GtkWidget* editBar = nullptr;
+  std::string editAnchor;                // the end that stays put while one handle is dragged
+  int editHandle = 0;                    // -1: dragging the start, +1: the end, 0: no drag
   GtkWidget *hlStack = nullptr, *hlList = nullptr;
   std::vector<er::Bookmark> marks;
   std::vector<int> marksPage;  // page of each bookmark in the current layout (-1: not found)
@@ -253,12 +263,12 @@ struct Reader : std::enable_shared_from_this<Reader> {
 
   // Tints the highlights and the pending selection into the page image, under the bookmark ribbon.
   void paintOverlays() {
-    if (hls.empty() && !pending) return;
+    if (hls.empty() && !pending && !findHit && !editingHl) return;
     cairo_surface_t* s = cairo_image_surface_create_for_data(page.pixels.data(), CAIRO_FORMAT_RGB24, page.width,
                                                              page.height, page.stride);
     cairo_t* cr = cairo_create(s);
     for (size_t i = 0; i < hls.size(); ++i) {
-      if (!onVisiblePages(i)) continue;
+      if (!onVisiblePages(i) || hls[i].id == editingHl) continue;  // an edited highlight is painted as its preview
       const HighlightColor& c = highlight_color(hls[i].color);
       auto rects = engine.rangeRects(hls[i].start, hls[i].end);
       for (auto& r : rects) {
@@ -280,6 +290,35 @@ struct Reader : std::enable_shared_from_this<Reader> {
         cairo_rectangle(cr, r.x, r.y, r.w, r.h);
         cairo_fill(cr);
       }
+    }
+    if (findHit) {  // the current find match
+      uint32_t ac = prefs_accent_color();
+      cairo_set_source_rgba(cr, ((ac >> 16) & 255) / 255.0, ((ac >> 8) & 255) / 255.0, (ac & 255) / 255.0, 0.45);
+      for (auto& r : engine.rangeRects(findHit->start, findHit->end)) {
+        cairo_rectangle(cr, r.x, r.y, r.w, r.h);
+        cairo_fill(cr);
+      }
+    }
+    if (editingHl && editPreview) {  // the range being edited, with a handle at each end
+      const er::Highlight* h = findHighlight(editingHl);
+      const HighlightColor& c = highlight_color(h ? h->color : 0);
+      cairo_set_source_rgba(cr, c.r, c.g, c.b, 0.55);
+      for (auto& r : engine.rangeRects(editPreview->start, editPreview->end)) {
+        cairo_rectangle(cr, r.x, r.y, r.w, r.h);
+        cairo_fill(cr);
+      }
+      EditHandles eh = editHandles();
+      uint32_t ac = prefs_accent_color();
+      auto handle = [&](int x, int y) {
+        cairo_arc(cr, x, y, 7 * scale, 0, 2 * M_PI);
+        cairo_set_source_rgb(cr, ((ac >> 16) & 255) / 255.0, ((ac >> 8) & 255) / 255.0, (ac & 255) / 255.0);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgb(cr, 1, 1, 1);
+        cairo_set_line_width(cr, 2 * scale);
+        cairo_stroke(cr);
+      };
+      if (eh.start) handle(eh.sx, eh.sy);
+      if (eh.end) handle(eh.ex, eh.ey);
     }
     cairo_destroy(cr);
     cairo_surface_destroy(s);
@@ -362,6 +401,10 @@ struct Reader : std::enable_shared_from_this<Reader> {
       if (id) { if (const er::Highlight* h2 = self->findHighlight(id)) self->copyText(h2->text); }
       else if (self->pending) self->copyText(self->pending->text);
     };
+    if (id) a.editRange = [self, id]() {
+      if (self->closed) return;
+      self->startEditRange(id);
+    };
     if (id) a.remove = [self, id]() {
       if (self->closed) return;
       self->store->removeHighlight(id);
@@ -399,6 +442,157 @@ struct Reader : std::enable_shared_from_this<Reader> {
       }
     }
     return false;
+  }
+
+  // ---- find in book ----
+  bool findActive() const { return findBar && gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(findBar)); }
+  std::string findQuery() const { return gtk_editable_get_text(GTK_EDITABLE(findEntry)); }
+
+  void openFind() {
+    if (!findActive()) findOrigin = engine.position();
+    gtk_search_bar_set_search_mode(GTK_SEARCH_BAR(findBar), TRUE);
+    gtk_widget_grab_focus(findEntry);
+    gtk_editable_select_region(GTK_EDITABLE(findEntry), 0, -1);
+  }
+
+  // Goes to the first match from the search origin as the text is typed.
+  void findIncremental() {
+    if (!ready()) return;
+    std::string text = findQuery();
+    if (text.empty()) clearFindHit();
+    else findFrom(text, findOrigin, true);
+  }
+
+  // Next (Enter) or previous (Shift+Enter) match after the current one.
+  void findStep(bool forward) {
+    if (!ready()) return;
+    std::string text = findQuery();
+    if (text.empty()) return;
+    std::string from = findHit ? (forward ? findHit->end : findHit->start) : findOrigin;
+    findFrom(text, from, forward);
+  }
+
+  // Shows the match nearest `from` in that direction, wrapping round the book once. False if the text is not there.
+  bool findFrom(const std::string& text, const std::string& from, bool forward) {
+    er::TextRange hit;
+    bool found = engine.findText(text, from, forward, true, hit);
+    if (!found && !from.empty()) found = engine.findText(text, "", forward, true, hit);
+    if (!found) {
+      findHit.reset();
+      gtk_label_set_text(GTK_LABEL(findLabel), "No matches");
+      rerender();
+      return false;
+    }
+    findHit = hit;
+    engine.goToPosition(hit.start);
+    int page = engine.pageOfRange(hit.start, hit.end);
+    std::string label = page >= 0 ? "Page " + std::to_string(shownPage(page)) : "";
+    gtk_label_set_text(GTK_LABEL(findLabel), label.c_str());
+    afterMove();
+    return true;
+  }
+
+  void clearFindHit() {
+    gtk_label_set_text(GTK_LABEL(findLabel), "");
+    if (!findHit) return;
+    findHit.reset();
+    if (ready()) rerender();
+  }
+
+  void closeFind() {
+    if (closed) return;
+    findOrigin.clear();
+    gtk_editable_set_text(GTK_EDITABLE(findEntry), "");
+    clearFindHit();
+    gtk_widget_grab_focus(area);
+  }
+
+  // ---- editing a highlight's range ----
+  // Handle positions in page-image pixels: the start handle sits under the first line of the range, the end
+  // handle under the last. A handle whose end is on another page is not drawn.
+  struct EditHandles {
+    bool start = false, end = false;
+    int sx = 0, sy = 0, ex = 0, ey = 0;
+  };
+
+  EditHandles editHandles() {
+    EditHandles h;
+    if (!editingHl || !editPreview) return h;
+    auto rects = engine.rangeRects(editPreview->start, editPreview->end);
+    if (rects.empty()) return h;
+    int cur = engine.currentPage(), last = cur + visiblePages() - 1;
+    int sp = engine.pageOfPosition(editPreview->start), ep = engine.pageOfPosition(editPreview->end);
+    h.start = sp >= cur && sp <= last;
+    h.end = ep >= cur && ep <= last;
+    h.sx = rects.front().x;
+    h.sy = rects.front().y + rects.front().h;
+    h.ex = rects.back().x + rects.back().w;
+    h.ey = rects.back().y + rects.back().h;
+    return h;
+  }
+
+  static int distance(int a, int b) { return a > b ? a - b : b - a; }
+
+  // -1: the start handle, +1: the end handle, 0: neither. Widget coordinates in, as from a gesture.
+  int hitEditHandle(double x, double y) {
+    if (!editingHl) return 0;
+    EditHandles h = editHandles();
+    int px, py;
+    toPagePx(x, y, px, py);
+    const int reach = 18 * scale;  // a finger-sized target around each handle
+    if (h.start && distance(px, h.sx) <= reach && distance(py, h.sy) <= reach) return -1;
+    if (h.end && distance(px, h.ex) <= reach && distance(py, h.ey) <= reach) return 1;
+    return 0;
+  }
+
+  void startEditRange(int64_t id) {
+    const er::Highlight* h = findHighlight(id);
+    if (!h || !ready()) return;
+    if (findActive()) gtk_search_bar_set_search_mode(GTK_SEARCH_BAR(findBar), FALSE);
+    editingHl = id;
+    editPreview = er::TextRange{h->start, h->end, h->text};
+    editHandle = 0;
+    gtk_widget_set_visible(editBar, TRUE);
+    rerender();
+  }
+
+  void beginEditDrag(int handle) {
+    editHandle = handle;
+    editAnchor = handle < 0 ? editPreview->end : editPreview->start;
+  }
+
+  // Moves the dragged end to the word under the pointer. The other end stays where it was.
+  void dragEditTo(double x, double y) {
+    if (!editingHl || !editHandle || !editPreview) return;
+    int px, py;
+    toPagePx(x, y, px, py);
+    er::TextRange t;
+    if (!engine.rangeToPoint(editAnchor, px, py, t)) return;
+    if (editPreview->start == t.start && editPreview->end == t.end) return;
+    editPreview = t;
+    rerender();
+  }
+
+  void endEdit() {
+    editingHl = 0;
+    editPreview.reset();
+    editHandle = 0;
+    gtk_widget_set_visible(editBar, FALSE);
+  }
+
+  void saveEdit() {
+    if (!editingHl || !editPreview) return;
+    if (store && ready()) {
+      std::string chapter = chapterForPage(engine.pageOfRange(editPreview->start, editPreview->end));
+      store->setHighlightRange(editingHl, editPreview->start, editPreview->end, editPreview->text, chapter);
+    }
+    endEdit();
+    refreshAnnotations();
+  }
+
+  void cancelEdit() {
+    endEdit();
+    if (ready()) rerender();
   }
 
   Want makeWant(int w, int h) const {
@@ -888,6 +1082,10 @@ gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, g
     adw_overlay_split_view_set_show_sidebar(split, !adw_overlay_split_view_get_show_sidebar(split));
     return TRUE;
   }
+  if (ctrl && (key == GDK_KEY_f || key == GDK_KEY_F)) {
+    if (r->ready()) r->openFind();
+    return TRUE;
+  }
   if (ctrl && (key == GDK_KEY_b || key == GDK_KEY_B)) {
     if (r->ready()) r->toggleBookmark();
     return TRUE;
@@ -901,6 +1099,20 @@ gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, g
       return TRUE;
     }
     return FALSE;
+  }
+  // The find entry takes its own keys (typing, Space, arrows). Escape closes the find bar, or cancels an edit.
+  if (focus && gtk_widget_is_ancestor(focus, r->findBar)) return FALSE;
+  if (r->findActive() && key == GDK_KEY_Escape) {
+    gtk_search_bar_set_search_mode(GTK_SEARCH_BAR(r->findBar), FALSE);
+    return TRUE;
+  }
+  if (r->editingHl && key == GDK_KEY_Escape) {
+    r->cancelEdit();
+    return TRUE;
+  }
+  if (r->editingHl && (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter)) {
+    r->saveEdit();
+    return TRUE;
   }
   if (r->pending && key == GDK_KEY_Escape) {
     r->clearPending();
@@ -941,6 +1153,7 @@ gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, g
 // Click the left third to go back, the right third to go forward, the middle to show or hide the controls.
 void clickCb(GtkGestureClick*, int, double x, double y, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
+  if (r->editingHl) return;  // a range being edited takes no clicks: Enter saves, Escape cancels
   if (r->ready() && (r->pending || r->hitHighlight(x, y))) {  // a highlight's popover, or dismissing a selection
     r->clearPending();
     return;
@@ -1027,6 +1240,13 @@ void dragBeginCb(GtkGestureDrag* g, double x, double y, gpointer data) {
   r->selecting = false;
   r->selX0 = x;
   r->selY0 = y;
+  r->editHandle = 0;
+  if (r->ready() && r->editingHl) {  // a handle of the range being edited: drag it, and select nothing
+    if (int handle = r->hitEditHandle(x, y)) {
+      r->beginEditDrag(handle);
+      return;
+    }
+  }
   GdkDevice* dev = gtk_gesture_get_device(GTK_GESTURE(g));
   if (dev && gdk_device_get_source(dev) == GDK_SOURCE_TOUCHSCREEN) gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_DENIED);
 }
@@ -1034,6 +1254,12 @@ void dragBeginCb(GtkGestureDrag* g, double x, double y, gpointer data) {
 void dragUpdateCb(GtkGestureDrag* g, double dx, double dy, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
   if (!r->ready() || r->dragging) return;
+  if (r->editHandle) {  // dragging a handle of the range being edited
+    gtk_gesture_set_state(GTK_GESTURE(g), GTK_EVENT_SEQUENCE_CLAIMED);
+    r->dragEditTo(r->selX0 + dx, r->selY0 + dy);
+    return;
+  }
+  if (r->editingHl) return;  // no new selection while a range is being edited
   if (!r->selecting) {
     if (std::hypot(dx, dy) < 6) return;
     r->selecting = true;
@@ -1051,6 +1277,10 @@ void dragUpdateCb(GtkGestureDrag* g, double dx, double dy, gpointer data) {
 
 void dragEndCb(GtkGestureDrag*, double, double, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
+  if (r->editHandle) {  // the handle stays where it was dropped; Enter saves it
+    r->editHandle = 0;
+    return;
+  }
   if (!r->selecting) return;
   r->selecting = false;
   r->openPending();
@@ -1058,7 +1288,7 @@ void dragEndCb(GtkGestureDrag*, double, double, gpointer data) {
 
 void longPressCb(GtkGestureLongPress*, double x, double y, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
-  if (!r->ready() || r->dragging) return;
+  if (!r->ready() || r->dragging || r->editingHl) return;
   int px, py;
   r->toPagePx(x, y, px, py);
   er::TextRange t;
@@ -1185,6 +1415,77 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   adw_toolbar_view_set_top_bar_style(ADW_TOOLBAR_VIEW(content), ADW_TOOLBAR_RAISED);
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(content), header);
   adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(content), overlay);
+
+  // Bottom bars: the find bar (Ctrl+F) and the bar for editing a highlight's range share one box, and each
+  // shows only while in use. Bottom bars do not hide with the header, so a search stays on screen.
+  GtkWidget* bottom = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  r->findEntry = gtk_search_entry_new();
+  gtk_widget_set_hexpand(r->findEntry, TRUE);
+  gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(r->findEntry), "Find in book");
+  GtkWidget* prevMatch = gtk_button_new_from_icon_name("go-up-symbolic");
+  gtk_widget_set_tooltip_text(prevMatch, "Previous match (Shift+Enter)");
+  GtkWidget* nextMatch = gtk_button_new_from_icon_name("go-down-symbolic");
+  gtk_widget_set_tooltip_text(nextMatch, "Next match (Enter)");
+  r->findLabel = gtk_label_new("");
+  gtk_widget_add_css_class(r->findLabel, "dim-label");
+  gtk_widget_add_css_class(r->findLabel, "numeric");
+  GtkWidget* findRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_set_margin_start(findRow, 12);
+  gtk_widget_set_margin_end(findRow, 12);
+  gtk_widget_set_margin_top(findRow, 6);
+  gtk_widget_set_margin_bottom(findRow, 6);
+  gtk_box_append(GTK_BOX(findRow), r->findEntry);
+  gtk_box_append(GTK_BOX(findRow), prevMatch);
+  gtk_box_append(GTK_BOX(findRow), nextMatch);
+  gtk_box_append(GTK_BOX(findRow), r->findLabel);
+  r->findBar = gtk_search_bar_new();
+  gtk_search_bar_set_child(GTK_SEARCH_BAR(r->findBar), findRow);
+  gtk_search_bar_connect_entry(GTK_SEARCH_BAR(r->findBar), GTK_EDITABLE(r->findEntry));
+  gtk_box_append(GTK_BOX(bottom), r->findBar);
+  g_signal_connect(r->findEntry, "search-changed", G_CALLBACK(+[](GtkSearchEntry*, gpointer d) {
+    static_cast<Reader*>(d)->findIncremental();
+  }), r.get());
+  g_signal_connect(r->findEntry, "activate", G_CALLBACK(+[](GtkSearchEntry*, gpointer d) {
+    static_cast<Reader*>(d)->findStep(true);
+  }), r.get());
+  // Shift+Enter goes back. A capture-phase controller sees it before the entry turns it into "activate".
+  GtkEventController* findKeys = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(findKeys, GTK_PHASE_CAPTURE);
+  g_signal_connect(findKeys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint, GdkModifierType mods, gpointer d) -> gboolean {
+    if ((key == GDK_KEY_Return || key == GDK_KEY_KP_Enter) && (mods & GDK_SHIFT_MASK)) {
+      static_cast<Reader*>(d)->findStep(false);
+      return TRUE;
+    }
+    return FALSE;
+  }), r.get());
+  gtk_widget_add_controller(r->findEntry, findKeys);
+  g_signal_connect_swapped(prevMatch, "clicked", G_CALLBACK(+[](gpointer d) { static_cast<Reader*>(d)->findStep(false); }), r.get());
+  g_signal_connect_swapped(nextMatch, "clicked", G_CALLBACK(+[](gpointer d) { static_cast<Reader*>(d)->findStep(true); }), r.get());
+  g_signal_connect(r->findBar, "notify::search-mode-enabled", G_CALLBACK(+[](GObject*, GParamSpec*, gpointer d) {
+    Reader* k = static_cast<Reader*>(d);
+    if (!k->findActive()) k->closeFind();
+  }), r.get());
+
+  r->editBar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_set_margin_start(r->editBar, 12);
+  gtk_widget_set_margin_end(r->editBar, 12);
+  gtk_widget_set_margin_top(r->editBar, 6);
+  gtk_widget_set_margin_bottom(r->editBar, 6);
+  GtkWidget* editHint = gtk_label_new("Drag a handle to change the highlight. Enter saves, Escape cancels.");
+  gtk_label_set_wrap(GTK_LABEL(editHint), TRUE);
+  gtk_widget_set_hexpand(editHint, TRUE);
+  gtk_widget_set_halign(editHint, GTK_ALIGN_START);
+  GtkWidget* editCancel = gtk_button_new_with_label("Cancel");
+  GtkWidget* editSave = gtk_button_new_with_label("Save");
+  gtk_widget_add_css_class(editSave, "suggested-action");
+  g_signal_connect_swapped(editCancel, "clicked", G_CALLBACK(+[](gpointer d) { static_cast<Reader*>(d)->cancelEdit(); }), r.get());
+  g_signal_connect_swapped(editSave, "clicked", G_CALLBACK(+[](gpointer d) { static_cast<Reader*>(d)->saveEdit(); }), r.get());
+  gtk_box_append(GTK_BOX(r->editBar), editHint);
+  gtk_box_append(GTK_BOX(r->editBar), editCancel);
+  gtk_box_append(GTK_BOX(r->editBar), editSave);
+  gtk_widget_set_visible(r->editBar, FALSE);
+  gtk_box_append(GTK_BOX(bottom), r->editBar);
+  adw_toolbar_view_add_bottom_bar(ADW_TOOLBAR_VIEW(content), bottom);
 
   // Sidebar: docked, not an overlay, with Contents and Bookmarks tabs. Opening it narrows the area
   // beside it; the page is a capped, centred column, so in any window wide enough for both the

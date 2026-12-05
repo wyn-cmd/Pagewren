@@ -1,3 +1,9 @@
+pagewren (0.7.2-1) unstable; urgency=medium
+
+  * Release 0.7.2: find in book, edit highlight ranges and search the library.
+
+  -- Pagewren contributors <wyn-cmd@users.noreply.github.com>  Sat, 05 Dec 2026 12:00:00 +0000
+
 pagewren (0.7.1-1) unstable; urgency=medium
 
   * Release 0.7.1: book flip in spreads and a coral accent colour.

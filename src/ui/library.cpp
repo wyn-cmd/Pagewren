@@ -59,6 +59,26 @@ bool writePng(const er::PageImage& img, const std::string& path) {
   return true;
 }
 
+// The words of a search, Unicode case-folded and split on white space. Every word must appear in a book's
+// title or author for the book to match.
+std::vector<std::string> searchWords(const char* text) {
+  gchar* folded = g_utf8_casefold(text ? text : "", -1);
+  std::string s = folded;
+  g_free(folded);
+  std::vector<std::string> words;
+  std::string cur;
+  for (char c : s) {
+    if (std::isspace(static_cast<unsigned char>(c))) {
+      if (!cur.empty()) words.push_back(cur);
+      cur.clear();
+    } else {
+      cur += c;
+    }
+  }
+  if (!cur.empty()) words.push_back(cur);
+  return words;
+}
+
 // ---- importing ----
 struct Summary {
   int added = 0, duplicates = 0;
@@ -87,6 +107,18 @@ struct Library : std::enable_shared_from_this<Library> {
   std::deque<std::string> queue;
   std::unordered_set<std::string> openAfter;  // source paths to open in a reader after import
   Summary summary;
+  GtkWidget *searchBar = nullptr, *searchEntry = nullptr;  // Ctrl+F: narrows the grid by title and author
+  std::vector<std::string> query;                          // folded search words; empty shows every book
+
+  bool matches(const er::LibraryEntry& e) const {
+    if (query.empty()) return true;
+    gchar* f = g_utf8_casefold((e.title + " " + e.author).c_str(), -1);
+    std::string hay = f;
+    g_free(f);
+    for (auto& w : query)
+      if (hay.find(w) == std::string::npos) return false;
+    return true;
+  }
 
   const er::LibraryEntry* find(const char* id) const {
     auto it = index.find(id ? id : "");
@@ -99,17 +131,22 @@ struct Library : std::enable_shared_from_this<Library> {
     adw_toast_overlay_add_toast(ADW_TOAST_OVERLAY(toasts), t);
   }
 
-  void showPage() { gtk_stack_set_visible_child_name(GTK_STACK(stack), entries.empty() ? "empty" : "grid"); }
+  void showPage() {
+    const char* page = "grid";
+    if (entries.empty()) page = "empty";
+    else if (g_list_model_get_n_items(G_LIST_MODEL(ids)) == 0) page = "nomatch";
+    gtk_stack_set_visible_child_name(GTK_STACK(stack), page);
+  }
 
-  // Replace the whole model.
+  // Replace the whole model. The index covers every book; the grid shows the ones that match the search.
   void reload() {
     guint old = g_list_model_get_n_items(G_LIST_MODEL(ids));
     entries = store->libraryEntries();
     index.clear();
     std::vector<std::string> text;
     for (size_t i = 0; i < entries.size(); ++i) {
-      text.push_back(std::to_string(entries[i].id));
-      index[text.back()] = i;
+      index[std::to_string(entries[i].id)] = i;
+      if (matches(entries[i])) text.push_back(std::to_string(entries[i].id));
     }
     std::vector<const char*> arr;
     for (auto& t : text) arr.push_back(t.c_str());
@@ -121,6 +158,10 @@ struct Library : std::enable_shared_from_this<Library> {
   // Cheap refresh when the window regains focus (reading elsewhere changes progress and order).
   // Same books in the same order: rebind only the rows that changed, which keeps the scroll position.
   void refresh() {
+    if (!query.empty()) {  // grid positions no longer match entries positions: rebuild instead
+      reload();
+      return;
+    }
     auto fresh = store->libraryEntries();
     bool sameOrder = fresh.size() == entries.size();
     for (size_t i = 0; sameOrder && i < fresh.size(); ++i) sameOrder = fresh[i].id == entries[i].id;
@@ -528,6 +569,13 @@ gboolean libraryKey(GtkEventControllerKey*, guint key, guint, GdkModifierType mo
     preferences_show(lib->window, lib->store);
     return TRUE;
   }
+  if ((mods & GDK_CONTROL_MASK) && (key == GDK_KEY_f || key == GDK_KEY_F)) {
+    if (lib->entries.empty()) return TRUE;  // nothing to search yet
+    gtk_search_bar_set_search_mode(GTK_SEARCH_BAR(lib->searchBar), TRUE);
+    gtk_widget_grab_focus(lib->searchEntry);
+    gtk_editable_select_region(GTK_EDITABLE(lib->searchEntry), 0, -1);
+    return TRUE;
+  }
   if (key == GDK_KEY_Delete || key == GDK_KEY_KP_Delete) {
     guint pos = gtk_single_selection_get_selected(lib->selection);
     if (pos == GTK_INVALID_LIST_POSITION) return FALSE;
@@ -613,6 +661,11 @@ void library_window_show(GtkApplication* app, er::Store* store) {
   lib->stack = gtk_stack_new();
   gtk_stack_add_named(GTK_STACK(lib->stack), addButtonPage(lib.get()), "empty");
   gtk_stack_add_named(GTK_STACK(lib->stack), scroller, "grid");
+  GtkWidget* noMatch = adw_status_page_new();
+  adw_status_page_set_icon_name(ADW_STATUS_PAGE(noMatch), "system-search-symbolic");
+  adw_status_page_set_title(ADW_STATUS_PAGE(noMatch), "No matching books");
+  adw_status_page_set_description(ADW_STATUS_PAGE(noMatch), "Search by title or author. Clear the search to see the whole library.");
+  gtk_stack_add_named(GTK_STACK(lib->stack), noMatch, "nomatch");
 
   // Header: add button and an import spinner that exists only while importing.
   GtkWidget* header = adw_header_bar_new();
@@ -628,6 +681,10 @@ void library_window_show(GtkApplication* app, er::Store* store) {
     preferences_show(l->window, l->store);
   }), lib.get());
   adw_header_bar_pack_end(ADW_HEADER_BAR(header), prefsButton);
+  GtkWidget* findButton = gtk_toggle_button_new();
+  gtk_button_set_icon_name(GTK_BUTTON(findButton), "system-search-symbolic");
+  gtk_widget_set_tooltip_text(findButton, "Find a book (Ctrl+F)");
+  adw_header_bar_pack_end(ADW_HEADER_BAR(header), findButton);
   lib->spinner = gtk_spinner_new();
   gtk_widget_set_visible(lib->spinner, FALSE);
   gtk_widget_set_tooltip_text(lib->spinner, "Adding books…");
@@ -637,6 +694,31 @@ void library_window_show(GtkApplication* app, er::Store* store) {
   adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(lib->toasts), lib->stack);
   GtkWidget* view = adw_toolbar_view_new();
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
+  // The search bar sits under the header and opens with Ctrl+F or the magnifier button.
+  lib->searchEntry = gtk_search_entry_new();
+  gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(lib->searchEntry), "Title or author");
+  lib->searchBar = gtk_search_bar_new();
+  gtk_search_bar_set_child(GTK_SEARCH_BAR(lib->searchBar), lib->searchEntry);
+  gtk_search_bar_connect_entry(GTK_SEARCH_BAR(lib->searchBar), GTK_EDITABLE(lib->searchEntry));
+  g_object_bind_property(findButton, "active", lib->searchBar, "search-mode-enabled",
+                         static_cast<GBindingFlags>(G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE));
+  g_signal_connect(lib->searchBar, "notify::search-mode-enabled", G_CALLBACK(+[](GObject* bar, GParamSpec*, gpointer d) {
+    // Closing the bar clears the search, so the whole library shows again.
+    if (!gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(bar))) gtk_editable_set_text(GTK_EDITABLE(static_cast<Library*>(d)->searchEntry), "");
+  }), lib.get());
+  g_signal_connect(lib->searchEntry, "search-changed", G_CALLBACK(+[](GtkSearchEntry* e, gpointer d) {
+    Library* l = static_cast<Library*>(d);
+    l->query = searchWords(gtk_editable_get_text(GTK_EDITABLE(e)));
+    l->reload();
+  }), lib.get());
+  g_signal_connect(lib->searchEntry, "activate", G_CALLBACK(+[](GtkSearchEntry*, gpointer d) {
+    // Enter moves to the first match so the arrow keys and Enter open it.
+    Library* l = static_cast<Library*>(d);
+    if (g_list_model_get_n_items(G_LIST_MODEL(l->ids)) == 0) return;
+    gtk_single_selection_set_selected(l->selection, 0);
+    gtk_widget_grab_focus(l->grid);
+  }), lib.get());
+  adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), lib->searchBar);
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), updater_banner_new(GTK_WINDOW(lib->window), lib->store));
   adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), lib->toasts);
   adw_application_window_set_content(ADW_APPLICATION_WINDOW(lib->window), view);

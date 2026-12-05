@@ -330,3 +330,12 @@ Version bumped to 0.6.0 for the v2 work in sections 20 to 22: two-page spread, h
 - The accent colour (selection, active controls, focus rings, suggested-action buttons) is coral orange instead of libadwaita's blue, with white text: #D9532F in the light style and #E9663F in the dark style. It follows a change of the system style alongside the page theme.
 
 Limit: the spread flip and the accent colour have not been viewed in the real window. They were compiled and run, and the build and all four `ctest` tests pass.
+
+## 28. Release 0.7.2 (2026-12-05)
+
+- Ctrl+F in the reader opens a find bar. Matches are painted as the text is typed; Enter and Shift+Enter, or the arrows, step through them and wrap round the book. Search folds case and spaces, ignores apostrophe differences, and matches across inline markup. A search with no match reads the rest of the book.
+- "Edit range" in a highlight's popover shows its range with a handle at each end. Dragging a handle to a word moves that end while the other stays put. Enter or Save writes the new range, text and chapter to the store and keeps the colour and note; Escape or Cancel discards the edit.
+- Ctrl+F in the library opens a search bar that narrows the grid by words in the title or author. Enter moves to the first match; clearing the bar shows every book again.
+- Version bumped to 0.7.2 across CMake, packaging, AppStream and README.
+
+Limit: the find bar, the edit handles and the library search were compiled and run but not viewed in the real window. All five `ctest` tests pass.

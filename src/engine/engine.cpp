@@ -558,6 +558,52 @@ std::vector<Rect> Engine::rangeRects(const std::string& start, const std::string
 
 int Engine::pageOfRange(const std::string& start, const std::string&) { return pageOfPosition(start); }
 
+bool Engine::findText(const std::string& pattern, const std::string& from, bool forward, bool caseInsensitive, TextRange& out) {
+  ER_LOCK;
+  if (!impl_->view || pattern.empty()) return false;
+  impl_->ensureLayout();
+  ldomDocument* doc = impl_->view->getDocument();
+  ldomXRange whole(doc->getRootNode(), true);  // the end sits on the last text, so a backward search can start there
+  ldomXPointer begin = whole.getStart(), finish = whole.getEnd();
+  if (!from.empty()) {
+    ldomXPointer p = doc->createXPointer(Utf8ToUnicode(lString8(from.c_str())));
+    if (p.isNull()) return false;
+    (forward ? begin : finish) = p;
+  }
+  ldomXRange scope(begin, finish);
+  if (scope.isNull()) return false;
+  // Folding that makes a search forgiving of typographic variants, and matches across inline markup
+  // (an <i> in the middle of a word still matches).
+  const lUInt32 flags = LDOM_FIND_TEXT_MATCH_ACROSS_TEXT_NODES | LDOM_FIND_TEXT_COLLAPSE_CONSECUTIVE_SPACES |
+                        LDOM_FIND_TEXT_FOLD_SPACES | LDOM_FIND_TEXT_FOLD_APOSTROPHES;
+  ldomXRangeList found;
+  if (!scope.findText(Utf8ToUnicode(lString8(pattern.c_str())), caseInsensitive, !forward, found, 1, 0, -1, false,
+                      false, flags))
+    return false;
+  return found.length() > 0 && fillRange(*found[0], out);
+}
+
+bool Engine::rangeToPoint(const std::string& fixed, int x, int y, TextRange& out) {
+  ER_LOCK;
+  if (!impl_->view || fixed.empty()) return false;
+  impl_->ensureLayout();
+  ldomDocument* doc = impl_->view->getDocument();
+  ldomXPointer anchor = doc->createXPointer(Utf8ToUnicode(lString8(fixed.c_str())));
+  if (anchor.isNull()) return false;
+  ldomXRange word;
+  if (!wordRangeAt(impl_->view.get(), x, y, false, word)) return false;  // a point on text: strict lookup first
+  ldomXPointer wordStart = word.getStart(), wordEnd = word.getEnd();
+  // The word begins before the fixed end (or at it): run from its start to the end, widened to the whole
+  // word when the fixed end falls inside it. Otherwise the word lies after the fixed end.
+  ldomXRange r(wordStart, anchor);
+  if (r.isNull()) {
+    r = ldomXRange(anchor, wordEnd);
+  } else if (!ldomXRange(anchor, wordEnd).isNull()) {
+    r = ldomXRange(wordStart, wordEnd);
+  }
+  return fillRange(r, out);
+}
+
 std::vector<TocEntry> Engine::toc() {
   ER_LOCK;
   std::vector<TocEntry> out;
