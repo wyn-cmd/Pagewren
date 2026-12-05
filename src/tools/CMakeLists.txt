@@ -20,6 +20,15 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/test-books/pride-prejudice.azw3")
   set_tests_properties(azw3 PROPERTIES ENVIRONMENT "XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/azw3-cache")
 endif()
 
+# Text search and range helpers on a real book (the sample is local-only, like the azw3 one).
+add_executable(er-engine-test engine_test.cpp)
+target_link_libraries(er-engine-test PRIVATE er_engine)
+target_compile_options(er-engine-test PRIVATE -Wall -Wextra)
+if(EXISTS "${CMAKE_SOURCE_DIR}/test-books/pride-prejudice.azw3")
+  add_test(NAME engine COMMAND er-engine-test ${CMAKE_SOURCE_DIR}/test-books/pride-prejudice.azw3)
+  set_tests_properties(engine PROPERTIES ENVIRONMENT "XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/engine-cache")
+endif()
+
 add_executable(er-define define.cpp)
 target_link_libraries(er-define PRIVATE er_core)
 target_compile_options(er-define PRIVATE -Wall -Wextra)

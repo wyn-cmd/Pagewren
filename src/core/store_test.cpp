@@ -97,6 +97,13 @@ int main() {
     CHECK(hl[0].color == 3 && hl[0].note.find("DROP TABLE") != std::string::npos);
     CHECK(s->setHighlightNote(*h1, ""));  // clearing a note
     CHECK(s->highlights(s->bookFilePath(h2))[0].note.empty());
+    // Moving the range keeps the colour and note, and replaces the range, text and chapter.
+    CHECK(s->setHighlightNote(*h1, "kept"));
+    CHECK(s->setHighlightRange(*h1, "/body/a.5", "/body/a.40", "stormy night", "Chapter 2"));
+    CHECK(!s->setHighlightRange(9999, "/x", "/y", "none", "none"));
+    hl = s->highlights(s->bookFilePath(h2));
+    CHECK(hl[0].start == "/body/a.5" && hl[0].end == "/body/a.40" && hl[0].text == "stormy night");
+    CHECK(hl[0].chapter == "Chapter 2" && hl[0].color == 3 && hl[0].note == "kept");  // colour 3 from above
     CHECK(s->removeHighlight(*h2b));
     CHECK(s->highlights(s->bookFilePath(h2)).size() == 1 && s->highlights(s->bookFilePath(h)).size() == 1);
 
