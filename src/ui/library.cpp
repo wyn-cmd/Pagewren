@@ -25,6 +25,31 @@ namespace {
 constexpr int kThumbW = 300, kThumbH = 450;  // stored thumbnail box (2x the card, for HiDPI)
 constexpr int kCoverW = 150, kCoverH = 225;  // card cover size in logical pixels
 
+// The status filter and the sort order of the grid. Both apply on top of the search.
+enum class StatusFilter { All, New, Reading, Finished };
+enum class SortOrder { Recent, Title, Author, Added, Progress };
+
+// A book shows "Finished" from this progress on (the same threshold as the card's status label).
+constexpr double kFinishedAt = 0.995;
+
+bool inStatus(const er::LibraryEntry& e, StatusFilter f) {
+  switch (f) {
+    case StatusFilter::All: return true;
+    case StatusFilter::New: return !e.started;
+    case StatusFilter::Reading: return e.started && e.progress < kFinishedAt;
+    case StatusFilter::Finished: return e.started && e.progress >= kFinishedAt;
+  }
+  return true;
+}
+
+// Case-folded text, for comparing titles and authors.
+std::string foldText(const std::string& s) {
+  gchar* f = g_utf8_casefold(s.c_str(), -1);
+  std::string out = f;
+  g_free(f);
+  return out;
+}
+
 struct Library;
 struct Card;
 GtkWidget* g_window = nullptr;
@@ -108,9 +133,13 @@ struct Library : std::enable_shared_from_this<Library> {
   std::unordered_set<std::string> openAfter;  // source paths to open in a reader after import
   Summary summary;
   GtkWidget *searchBar = nullptr, *searchEntry = nullptr;  // Ctrl+F: narrows the grid by title and author
+  StatusFilter status = StatusFilter::All;
+  SortOrder order = SortOrder::Recent;
+  GtkWidget *statusDrop = nullptr, *sortDrop = nullptr;  // in the search bar, beside the entry
   std::vector<std::string> query;                          // folded search words; empty shows every book
 
   bool matches(const er::LibraryEntry& e) const {
+    if (!inStatus(e, status)) return false;
     if (query.empty()) return true;
     gchar* f = g_utf8_casefold((e.title + " " + e.author).c_str(), -1);
     std::string hay = f;
@@ -138,16 +167,50 @@ struct Library : std::enable_shared_from_this<Library> {
     gtk_stack_set_visible_child_name(GTK_STACK(stack), page);
   }
 
+  // Orders the shown books (indices into entries). Recent keeps the store's order, last read or added
+  // first. Title and author compare case-folded text; a book without an author sorts after the others.
+  void sortIndices(std::vector<size_t>& v) const {
+    if (order == SortOrder::Recent) return;
+    if (order == SortOrder::Added) {
+      std::stable_sort(v.begin(), v.end(), [&](size_t x, size_t y) { return entries[x].added > entries[y].added; });
+      return;
+    }
+    if (order == SortOrder::Progress) {
+      std::stable_sort(v.begin(), v.end(), [&](size_t x, size_t y) { return entries[x].progress > entries[y].progress; });
+      return;
+    }
+    std::vector<std::string> title(entries.size()), author(entries.size());
+    for (size_t i : v) {
+      title[i] = foldText(entries[i].title);
+      author[i] = foldText(entries[i].author);
+    }
+    if (order == SortOrder::Title) {
+      std::stable_sort(v.begin(), v.end(), [&](size_t x, size_t y) {
+        if (title[x] != title[y]) return title[x] < title[y];
+        return author[x] < author[y];
+      });
+    } else {
+      std::stable_sort(v.begin(), v.end(), [&](size_t x, size_t y) {
+        if (author[x].empty() != author[y].empty()) return author[y].empty();
+        if (author[x] != author[y]) return author[x] < author[y];
+        return title[x] < title[y];
+      });
+    }
+  }
+
   // Replace the whole model. The index covers every book; the grid shows the ones that match the search.
   void reload() {
     guint old = g_list_model_get_n_items(G_LIST_MODEL(ids));
     entries = store->libraryEntries();
     index.clear();
-    std::vector<std::string> text;
+    std::vector<size_t> shown;
     for (size_t i = 0; i < entries.size(); ++i) {
       index[std::to_string(entries[i].id)] = i;
-      if (matches(entries[i])) text.push_back(std::to_string(entries[i].id));
+      if (matches(entries[i])) shown.push_back(i);
     }
+    sortIndices(shown);
+    std::vector<std::string> text;
+    for (size_t i : shown) text.push_back(std::to_string(entries[i].id));
     std::vector<const char*> arr;
     for (auto& t : text) arr.push_back(t.c_str());
     arr.push_back(nullptr);
@@ -158,7 +221,7 @@ struct Library : std::enable_shared_from_this<Library> {
   // Cheap refresh when the window regains focus (reading elsewhere changes progress and order).
   // Same books in the same order: rebind only the rows that changed, which keeps the scroll position.
   void refresh() {
-    if (!query.empty()) {  // grid positions no longer match entries positions: rebuild instead
+    if (!query.empty() || status != StatusFilter::All || order != SortOrder::Recent) {  // grid positions no longer match entries positions: rebuild instead
       reload();
       return;
     }
@@ -664,7 +727,7 @@ void library_window_show(GtkApplication* app, er::Store* store) {
   GtkWidget* noMatch = adw_status_page_new();
   adw_status_page_set_icon_name(ADW_STATUS_PAGE(noMatch), "system-search-symbolic");
   adw_status_page_set_title(ADW_STATUS_PAGE(noMatch), "No matching books");
-  adw_status_page_set_description(ADW_STATUS_PAGE(noMatch), "Search by title or author. Clear the search to see the whole library.");
+  adw_status_page_set_description(ADW_STATUS_PAGE(noMatch), "Search by title or author, or change the status filter. Clear the search to see the whole library.");
   gtk_stack_add_named(GTK_STACK(lib->stack), noMatch, "nomatch");
 
   // Header: add button and an import spinner that exists only while importing.
@@ -698,13 +761,43 @@ void library_window_show(GtkApplication* app, er::Store* store) {
   lib->searchEntry = gtk_search_entry_new();
   gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(lib->searchEntry), "Title or author");
   lib->searchBar = gtk_search_bar_new();
-  gtk_search_bar_set_child(GTK_SEARCH_BAR(lib->searchBar), lib->searchEntry);
+  // The status and sort drop-downs sit beside the search entry, in the same bar.
+  static const char* const kStatusNames[] = {"All books", "New", "In progress", "Finished", nullptr};
+  static const char* const kSortNames[] = {"Recently read", "Title", "Author", "Date added", "Progress", nullptr};
+  lib->statusDrop = gtk_drop_down_new_from_strings(kStatusNames);
+  gtk_widget_set_tooltip_text(lib->statusDrop, "Show books by reading status");
+  lib->sortDrop = gtk_drop_down_new_from_strings(kSortNames);
+  gtk_widget_set_tooltip_text(lib->sortDrop, "Sort the books");
+  g_signal_connect(lib->statusDrop, "notify::selected", G_CALLBACK(+[](GObject* o, GParamSpec*, gpointer d) {
+    Library* l = static_cast<Library*>(d);
+    l->status = static_cast<StatusFilter>(gtk_drop_down_get_selected(GTK_DROP_DOWN(o)));
+    l->reload();
+  }), lib.get());
+  g_signal_connect(lib->sortDrop, "notify::selected", G_CALLBACK(+[](GObject* o, GParamSpec*, gpointer d) {
+    Library* l = static_cast<Library*>(d);
+    l->order = static_cast<SortOrder>(gtk_drop_down_get_selected(GTK_DROP_DOWN(o)));
+    l->reload();
+  }), lib.get());
+  GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_margin_start(row, 12);
+  gtk_widget_set_margin_end(row, 12);
+  gtk_widget_set_margin_top(row, 6);
+  gtk_widget_set_margin_bottom(row, 6);
+  gtk_widget_set_hexpand(lib->searchEntry, TRUE);
+  gtk_box_append(GTK_BOX(row), lib->searchEntry);
+  gtk_box_append(GTK_BOX(row), lib->statusDrop);
+  gtk_box_append(GTK_BOX(row), lib->sortDrop);
+  gtk_search_bar_set_child(GTK_SEARCH_BAR(lib->searchBar), row);
   gtk_search_bar_connect_entry(GTK_SEARCH_BAR(lib->searchBar), GTK_EDITABLE(lib->searchEntry));
   g_object_bind_property(findButton, "active", lib->searchBar, "search-mode-enabled",
                          static_cast<GBindingFlags>(G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE));
   g_signal_connect(lib->searchBar, "notify::search-mode-enabled", G_CALLBACK(+[](GObject* bar, GParamSpec*, gpointer d) {
-    // Closing the bar clears the search, so the whole library shows again.
-    if (!gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(bar))) gtk_editable_set_text(GTK_EDITABLE(static_cast<Library*>(d)->searchEntry), "");
+    // Closing the bar clears the search and the status filter, so the whole library shows again. The
+    // sort order stays.
+    Library* l = static_cast<Library*>(d);
+    if (gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(bar))) return;
+    gtk_editable_set_text(GTK_EDITABLE(l->searchEntry), "");
+    if (l->status != StatusFilter::All) gtk_drop_down_set_selected(GTK_DROP_DOWN(l->statusDrop), 0);
   }), lib.get());
   g_signal_connect(lib->searchEntry, "search-changed", G_CALLBACK(+[](GtkSearchEntry* e, gpointer d) {
     Library* l = static_cast<Library*>(d);
