@@ -1,5 +1,5 @@
 Name:           pagewren
-Version:        0.7.3
+Version:        0.8.0
 Release:        1%{?dist}
 Summary:        Lightweight e-book reader (EPUB, MOBI, AZW3) for Linux
 
@@ -88,6 +88,7 @@ fi
 %{_datadir}/icons/hicolor/128x128/apps/io.github.wyn-cmd.Pagewren.png
 %{_datadir}/icons/hicolor/256x256/apps/io.github.wyn-cmd.Pagewren.png
 %{_datadir}/pagewren/epub.css
+%{_datadir}/pagewren/hyph/
 
 %files wordnet
 %license data/wordnet/LICENSE
@@ -95,6 +96,9 @@ fi
 %{_datadir}/pagewren/dictionaries/wordnet/
 
 %changelog
+* Sat Dec 05 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.8.0-1
+- Release 0.8.0: hyphenation with the book's language dictionary, and a continue-reading row in the library
+
 * Sat Dec 05 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.7.3-1
 - Release 0.7.3: library status filter and sort order, and jump to page
 

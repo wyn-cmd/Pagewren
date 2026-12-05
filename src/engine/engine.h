@@ -36,6 +36,7 @@ struct EngineSettings {
   bool forceFont = false;               // true: fontFamily overrides fonts set by the book's own CSS
   bool justify = false;                 // true forces justified paragraphs; false leaves the book's own alignment
   bool spread = false;                  // true: two facing pages in the w x h viewport (a book spread); pages count singly
+  bool hyphenate = true;                // true: words may break at line ends (the book's language dictionary); false: never
 };
 
 // A pixel rectangle in page-image coordinates.

@@ -45,6 +45,7 @@ void prefs_load(er::Store* s) {
   p.lineSpacing = get(s, "line_pct", p.lineSpacing, 100, 200);
   p.margin = get(s, "margin_px", p.margin, 16, 120);
   p.justify = get(s, "justify", p.justify, 0, 1) != 0;
+  p.hyphenate = get(s, "hyphenate", p.hyphenate, 0, 1) != 0;
   p.pageLayout = get(s, "page_layout", p.pageLayout, 0, 2);
   p.updateCheck = get(s, "update_check", p.updateCheck, 0, 1) != 0;
   g_prefs = p;
@@ -59,6 +60,7 @@ void prefs_save(er::Store* s) {
   s->setIntSetting("line_pct", p.lineSpacing);
   s->setIntSetting("margin_px", p.margin);
   s->setIntSetting("justify", p.justify ? 1 : 0);
+  s->setIntSetting("hyphenate", p.hyphenate ? 1 : 0);
   s->setIntSetting("page_layout", p.pageLayout);
   s->setIntSetting("update_check", p.updateCheck ? 1 : 0);
 }

@@ -24,6 +24,7 @@ namespace {
 
 constexpr int kThumbW = 300, kThumbH = 450;  // stored thumbnail box (2x the card, for HiDPI)
 constexpr int kCoverW = 150, kCoverH = 225;  // card cover size in logical pixels
+constexpr int kShelfCoverW = 100, kShelfCoverH = 150;  // continue-reading cover size
 
 // The status filter and the sort order of the grid. Both apply on top of the search.
 enum class StatusFilter { All, New, Reading, Finished };
@@ -53,6 +54,7 @@ std::string foldText(const std::string& s) {
 struct Library;
 struct Card;
 GtkWidget* g_window = nullptr;
+GtkWidget* shelfCard(Library* lib, const er::LibraryEntry& e);
 
 // Collapse whitespace; a line break inside a metadata field (some books list authors one per line)
 // becomes a comma.
@@ -137,6 +139,7 @@ struct Library : std::enable_shared_from_this<Library> {
   SortOrder order = SortOrder::Recent;
   GtkWidget *statusDrop = nullptr, *sortDrop = nullptr;  // in the search bar, beside the entry
   std::vector<std::string> query;                          // folded search words; empty shows every book
+  GtkWidget *shelf = nullptr, *shelfRow = nullptr;         // continue-reading row above the grid, hidden when empty
 
   bool matches(const er::LibraryEntry& e) const {
     if (!inStatus(e, status)) return false;
@@ -216,6 +219,7 @@ struct Library : std::enable_shared_from_this<Library> {
     arr.push_back(nullptr);
     gtk_string_list_splice(ids, 0, old, arr.data());
     showPage();
+    rebuildShelf();
   }
 
   // Cheap refresh when the window regains focus (reading elsewhere changes progress and order).
@@ -229,11 +233,31 @@ struct Library : std::enable_shared_from_this<Library> {
     bool sameOrder = fresh.size() == entries.size();
     for (size_t i = 0; sameOrder && i < fresh.size(); ++i) sameOrder = fresh[i].id == entries[i].id;
     if (!sameOrder) { reload(); return; }
+    bool shelfChanged = false;
     for (size_t i = 0; i < fresh.size(); ++i) {
       bool changed = fresh[i].started != entries[i].started || fresh[i].progress != entries[i].progress;
       entries[i] = fresh[i];
-      if (changed) g_list_model_items_changed(G_LIST_MODEL(ids), static_cast<guint>(i), 1, 1);
+      if (changed) {
+        shelfChanged = true;
+        g_list_model_items_changed(G_LIST_MODEL(ids), static_cast<guint>(i), 1, 1);
+      }
     }
+    if (shelfChanged) rebuildShelf();
+  }
+
+  // The continue-reading row: books begun and not finished, in the store's order (last read first). It is
+  // shown while the grid shows the whole library, and hidden while a search or status filter narrows it.
+  void rebuildShelf() {
+    if (!shelfRow) return;
+    while (GtkWidget* c = gtk_widget_get_first_child(shelfRow)) gtk_box_remove(GTK_BOX(shelfRow), c);
+    bool show = query.empty() && status == StatusFilter::All;
+    int count = 0;
+    for (auto& e : entries) {
+      if (!show || !e.started || e.progress >= kFinishedAt) continue;
+      gtk_box_append(GTK_BOX(shelfRow), shelfCard(this, e));
+      ++count;
+    }
+    gtk_widget_set_visible(shelf, count > 0);
   }
 
   void addFiles(const std::vector<std::string>& files) {
@@ -558,16 +582,72 @@ void factoryUnbind(GtkSignalListItemFactory*, GtkListItem* item, gpointer) {
   c->syncMenu();
 }
 
+// ---- continue reading ----
+void openBook(Library* lib, const er::LibraryEntry& e) {
+  if (std::filesystem::exists(e.path)) reader_window_open(lib->app, e.path, lib->store);
+  else lib->toast("The file for “" + e.title + "” is missing. Remove it from the library and add it again.");
+}
+
+void shelfOpened(GtkButton* b, gpointer data) {
+  Library* lib = static_cast<Library*>(data);
+  const er::LibraryEntry* e = lib->find(static_cast<const char*>(g_object_get_data(G_OBJECT(b), "entry-id")));
+  if (e) openBook(lib, *e);
+}
+
+// One book on the continue-reading row: cover (or its title), title and progress. Built fresh each time the row changes.
+GtkWidget* shelfCard(Library* lib, const er::LibraryEntry& e) {
+  GtkWidget* cover = nullptr;
+  GdkTexture* tex = gdk_texture_new_from_filename(e.coverPath.c_str(), nullptr);
+  if (tex) {
+    cover = gtk_picture_new_for_paintable(GDK_PAINTABLE(tex));
+    g_object_unref(tex);
+    gtk_picture_set_content_fit(GTK_PICTURE(cover), GTK_CONTENT_FIT_CONTAIN);
+    gtk_picture_set_can_shrink(GTK_PICTURE(cover), TRUE);
+  } else {
+    cover = gtk_label_new(e.title.c_str());
+    gtk_label_set_wrap(GTK_LABEL(cover), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(cover), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_justify(GTK_LABEL(cover), GTK_JUSTIFY_CENTER);
+    gtk_label_set_lines(GTK_LABEL(cover), 6);
+    gtk_label_set_ellipsize(GTK_LABEL(cover), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(cover), 12);
+    gtk_widget_add_css_class(cover, "title-4");
+    gtk_widget_add_css_class(cover, "dim-label");
+  }
+  gtk_widget_set_size_request(cover, kShelfCoverW, kShelfCoverH);
+
+  GtkWidget* title = gtk_label_new(e.title.c_str());
+  gtk_label_set_xalign(GTK_LABEL(title), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars(GTK_LABEL(title), 12);
+  gtk_widget_add_css_class(title, "caption-heading");
+
+  GtkWidget* bar = gtk_progress_bar_new();
+  gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), e.progress);
+
+  GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+  gtk_widget_set_size_request(box, kShelfCoverW, -1);
+  gtk_box_append(GTK_BOX(box), cover);
+  gtk_box_append(GTK_BOX(box), title);
+  gtk_box_append(GTK_BOX(box), bar);
+
+  GtkWidget* btn = gtk_button_new();
+  gtk_button_set_child(GTK_BUTTON(btn), box);
+  gtk_widget_add_css_class(btn, "flat");
+  std::string tip = e.author.empty() ? e.title : e.title + "\n" + e.author;
+  gtk_widget_set_tooltip_text(btn, tip.c_str());
+  g_object_set_data_full(G_OBJECT(btn), "entry-id", g_strdup(std::to_string(e.id).c_str()), g_free);
+  g_signal_connect(btn, "clicked", G_CALLBACK(shelfOpened), lib);
+  return btn;
+}
+
 // ---- window actions ----
 void gridActivated(GtkGridView*, guint pos, gpointer data) {
   Library* lib = static_cast<Library*>(data);
   GtkStringObject* o = GTK_STRING_OBJECT(g_list_model_get_item(G_LIST_MODEL(lib->ids), pos));
   if (!o) return;
   const er::LibraryEntry* e = lib->find(gtk_string_object_get_string(o));
-  if (e) {
-    if (std::filesystem::exists(e->path)) reader_window_open(lib->app, e->path, lib->store);
-    else lib->toast("The file for “" + e->title + "” is missing. Remove it from the library and add it again.");
-  }
+  if (e) openBook(lib, *e);
   g_object_unref(o);
 }
 
@@ -753,8 +833,31 @@ void library_window_show(GtkApplication* app, er::Store* store) {
   gtk_widget_set_tooltip_text(lib->spinner, "Adding books…");
   adw_header_bar_pack_end(ADW_HEADER_BAR(header), lib->spinner);
 
+  // Continue reading: a row above the grid. Its title and row are hidden until there is a book to show.
+  lib->shelf = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+  GtkWidget* shelfTitle = gtk_label_new("Continue reading");
+  gtk_label_set_xalign(GTK_LABEL(shelfTitle), 0);
+  gtk_widget_add_css_class(shelfTitle, "heading");
+  gtk_widget_set_margin_start(shelfTitle, 12);
+  gtk_widget_set_margin_top(shelfTitle, 12);
+  gtk_box_append(GTK_BOX(lib->shelf), shelfTitle);
+  GtkWidget* shelfScroll = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(shelfScroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+  lib->shelfRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+  gtk_widget_set_margin_start(lib->shelfRow, 12);
+  gtk_widget_set_margin_end(lib->shelfRow, 12);
+  gtk_widget_set_margin_bottom(lib->shelfRow, 6);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(shelfScroll), lib->shelfRow);
+  gtk_box_append(GTK_BOX(lib->shelf), shelfScroll);
+  gtk_widget_set_visible(lib->shelf, FALSE);
+
   lib->toasts = adw_toast_overlay_new();
-  adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(lib->toasts), lib->stack);
+  gtk_widget_set_hexpand(lib->stack, TRUE);
+  gtk_widget_set_vexpand(lib->stack, TRUE);
+  GtkWidget* body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_box_append(GTK_BOX(body), lib->shelf);
+  gtk_box_append(GTK_BOX(body), lib->stack);
+  adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(lib->toasts), body);
   GtkWidget* view = adw_toolbar_view_new();
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
   // The search bar sits under the header and opens with Ctrl+F or the magnifier button.
