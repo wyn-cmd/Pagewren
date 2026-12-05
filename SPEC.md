@@ -347,3 +347,11 @@ Limit: the find bar, the edit handles and the library search were compiled and r
 - Version bumped to 0.7.3 across CMake, packaging, AppStream and README.
 
 Limit: the new drop-downs and the jump box were compiled; all five `ctest` tests pass. They have not been viewed in the real window.
+
+## 30. Release 0.8.0 (2026-12-05)
+
+- A "Hyphenate text" switch in preferences writes the setting to the store. The engine loads crengine's per-language dictionaries from `hyph/` beside the stylesheet and forces `hyphens: auto` or `none`, so the book's own CSS cannot override it. When the dictionaries are missing hyphenation stays off and a warning is printed.
+- The library has a "Continue reading" row above the grid for books that have been started and not finished, in the store's order. Each card shows the cover (or the title), the title and a progress bar; clicking a card opens the book. The row is hidden while a search or status filter narrows the grid.
+- Version bumped to 0.8.0 across CMake, packaging, AppStream and README.
+
+Limit: the switch and the row were compiled; all five `ctest` tests pass. They have not been viewed in the real window.

@@ -108,6 +108,15 @@ void preferences_show(GtkWidget* parent, er::Store* store) {
     prefs_changed(g_store);
   }), nullptr);
   adw_preferences_group_add(ADW_PREFERENCES_GROUP(text), just);
+  GtkWidget* hyph = adw_switch_row_new();
+  adw_preferences_row_set_title(ADW_PREFERENCES_ROW(hyph), "Hyphenate text");
+  adw_action_row_set_subtitle(ADW_ACTION_ROW(hyph), "Break long words at line ends, using the book's language. Off keeps words whole");
+  adw_switch_row_set_active(ADW_SWITCH_ROW(hyph), p.hyphenate);
+  g_signal_connect(hyph, "notify::active", G_CALLBACK(+[](GObject* o, GParamSpec*, gpointer) {
+    prefs().hyphenate = adw_switch_row_get_active(ADW_SWITCH_ROW(o));
+    prefs_changed(g_store);
+  }), nullptr);
+  adw_preferences_group_add(ADW_PREFERENCES_GROUP(text), hyph);
 
   GtkWidget* updates = adw_preferences_group_new();
   adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(updates), "Updates");
