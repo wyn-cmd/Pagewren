@@ -65,8 +65,8 @@ void prefs_save(er::Store* s) {
   s->setIntSetting("update_check", p.updateCheck ? 1 : 0);
 }
 
-ThemeColors prefs_theme_colors() {
-  int t = g_prefs.theme;
+ThemeColors prefs_theme_colors_for(int theme) {
+  int t = theme;
   if (t == THEME_SYSTEM) t = adw_style_manager_get_dark(adw_style_manager_get_default()) ? THEME_DARK : THEME_LIGHT;
   switch (t) {
     case THEME_DARK: return {0xD6D6D6, 0x242424};  // libadwaita's dark window_bg_color, the library's background
@@ -74,6 +74,8 @@ ThemeColors prefs_theme_colors() {
     default: return {0x1C1C1C, 0xFFFFFF};
   }
 }
+
+ThemeColors prefs_theme_colors() { return prefs_theme_colors_for(g_prefs.theme); }
 
 bool prefs_animations_on() {
   if (g_prefs.turnStyle == ER_TURN_NONE) return false;
@@ -114,7 +116,7 @@ void prefs_apply_scheme() {
     // With "system" the page colours depend on the desktop style: re-flow when it changes.
     g_signal_connect(m, "notify::dark", G_CALLBACK(+[](GObject*, GParamSpec*, gpointer) {
       apply_accent();
-      if (g_prefs.theme == THEME_SYSTEM) reader_prefs_changed();
+      reader_prefs_changed();  // a book may follow the system style on its own
     }), nullptr);
   }
   AdwColorScheme scheme = ADW_COLOR_SCHEME_DEFAULT;

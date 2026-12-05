@@ -17,6 +17,7 @@
 #include "engine.h"
 #include "prefs.h"
 #include "reader.h"
+#include "statistics.h"
 #include "store.h"
 #include "updater.h"
 
@@ -824,6 +825,13 @@ void library_window_show(GtkApplication* app, er::Store* store) {
     preferences_show(l->window, l->store);
   }), lib.get());
   adw_header_bar_pack_end(ADW_HEADER_BAR(header), prefsButton);
+  GtkWidget* statsButton = gtk_button_new_with_label("Statistics");
+  gtk_widget_set_tooltip_text(statsButton, "Reading statistics");
+  g_signal_connect_swapped(statsButton, "clicked", G_CALLBACK(+[](gpointer d) {
+    Library* l = static_cast<Library*>(d);
+    statistics_show(l->window, l->store);
+  }), lib.get());
+  adw_header_bar_pack_end(ADW_HEADER_BAR(header), statsButton);
   GtkWidget* findButton = gtk_toggle_button_new();
   gtk_button_set_icon_name(GTK_BUTTON(findButton), "system-search-symbolic");
   gtk_widget_set_tooltip_text(findButton, "Find a book (Ctrl+F)");

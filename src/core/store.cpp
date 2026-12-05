@@ -12,7 +12,7 @@
 namespace er {
 namespace {
 
-constexpr int kSchemaVersion = 4;
+constexpr int kSchemaVersion = 6;
 
 struct Stmt {
   Stmt(sqlite3* db, const char* sql) { ok = sqlite3_prepare_v2(db, sql, -1, &s, nullptr) == SQLITE_OK; }
@@ -161,6 +161,52 @@ std::unique_ptr<Store> Store::open(const std::string& path) {
       return nullptr;
     }
   }
+  if (version < 5) {
+    // Per-book overrides of app settings (font size, theme): one row per book and key.
+    if (!impl->exec(
+            "BEGIN;"
+            "CREATE TABLE IF NOT EXISTS book_settings("
+            " book TEXT NOT NULL,"
+            " key TEXT NOT NULL,"
+            " value INTEGER NOT NULL,"
+            " PRIMARY KEY(book, key));"
+            "PRAGMA user_version=5;"
+            "COMMIT;")) {
+      impl->exec("ROLLBACK");
+      return nullptr;
+    }
+  }
+  if (version < 6) {
+    // Reading statistics (local only). Sessions are sittings; reading_log holds time and pages per local
+    // day, hour and book; reading_finished holds the first time a book reached the finished threshold.
+    if (!impl->exec(
+            "BEGIN;"
+            "CREATE TABLE IF NOT EXISTS reading_sessions("
+            " id INTEGER PRIMARY KEY,"
+            " book TEXT NOT NULL,"
+            " started INTEGER NOT NULL,"
+            " ended INTEGER NOT NULL,"
+            " seconds INTEGER NOT NULL DEFAULT 0,"
+            " pages INTEGER NOT NULL DEFAULT 0);"
+            "CREATE INDEX IF NOT EXISTS reading_sessions_book ON reading_sessions(book);"
+            "CREATE INDEX IF NOT EXISTS reading_sessions_started ON reading_sessions(started);"
+            "CREATE TABLE IF NOT EXISTS reading_log("
+            " day TEXT NOT NULL,"
+            " hour INTEGER NOT NULL,"
+            " book TEXT NOT NULL,"
+            " seconds INTEGER NOT NULL DEFAULT 0,"
+            " pages INTEGER NOT NULL DEFAULT 0,"
+            " PRIMARY KEY(day, hour, book));"
+            "CREATE INDEX IF NOT EXISTS reading_log_book ON reading_log(book);"
+            "CREATE TABLE IF NOT EXISTS reading_finished("
+            " book TEXT PRIMARY KEY,"
+            " finished INTEGER NOT NULL);"
+            "PRAGMA user_version=6;"
+            "COMMIT;")) {
+      impl->exec("ROLLBACK");
+      return nullptr;
+    }
+  }
   // Canonical, so paths built here match the canonical keys the reader saves reading state under.
   std::filesystem::path dir = std::filesystem::path(path).parent_path();
   if (dir.empty()) dir = ".";
@@ -211,6 +257,32 @@ bool Store::setIntSetting(const std::string& key, int value) {
   return sqlite3_step(q.s) == SQLITE_DONE;
 }
 
+
+std::optional<int> Store::bookIntSetting(const std::string& bookPath, const std::string& key) {
+  Stmt q(impl_->db, "SELECT value FROM book_settings WHERE book=?1 AND key=?2");
+  if (!q.ok) return std::nullopt;
+  q.text(1, bookPath);
+  q.text(2, key);
+  if (sqlite3_step(q.s) != SQLITE_ROW) return std::nullopt;
+  return sqlite3_column_int(q.s, 0);
+}
+
+bool Store::setBookIntSetting(const std::string& bookPath, const std::string& key, int value) {
+  Stmt q(impl_->db, "INSERT INTO book_settings(book, key, value) VALUES(?1, ?2, ?3) ON CONFLICT(book, key) DO UPDATE SET value=?3");
+  if (!q.ok) return false;
+  q.text(1, bookPath);
+  q.text(2, key);
+  sqlite3_bind_int(q.s, 3, value);
+  return sqlite3_step(q.s) == SQLITE_DONE;
+}
+
+bool Store::removeBookIntSetting(const std::string& bookPath, const std::string& key) {
+  Stmt q(impl_->db, "DELETE FROM book_settings WHERE book=?1 AND key=?2");
+  if (!q.ok) return false;
+  q.text(1, bookPath);
+  q.text(2, key);
+  return sqlite3_step(q.s) == SQLITE_DONE;
+}
 
 std::vector<Bookmark> Store::bookmarks(const std::string& bookPath) {
   std::vector<Bookmark> out;
@@ -398,17 +470,166 @@ bool Store::removeLibraryEntry(int64_t id) {
     return false;
   }
   std::filesystem::remove(coverFilePath(hash), ec);  // a leftover thumbnail is harmless
-  Stmt d1(impl_->db, "DELETE FROM books WHERE path=?1");
+  // Everything keyed by the copy's path goes with it, reading statistics included.
+  const char* const perBook[] = {
+      "DELETE FROM books WHERE path=?1",
+      "DELETE FROM bookmarks WHERE book=?1",
+      "DELETE FROM highlights WHERE book=?1",
+      "DELETE FROM book_settings WHERE book=?1",
+      "DELETE FROM reading_sessions WHERE book=?1",
+      "DELETE FROM reading_log WHERE book=?1",
+      "DELETE FROM reading_finished WHERE book=?1",
+  };
+  bool ok = true;
+  for (const char* sql : perBook) {
+    Stmt d(impl_->db, sql);
+    if (!d.ok) return false;
+    d.text(1, bookFilePath(hash));
+    ok = ok && sqlite3_step(d.s) == SQLITE_DONE;
+  }
   Stmt d2(impl_->db, "DELETE FROM library WHERE id=?1");
-  Stmt d3(impl_->db, "DELETE FROM bookmarks WHERE book=?1");
-  Stmt d4(impl_->db, "DELETE FROM highlights WHERE book=?1");
-  if (!d1.ok || !d2.ok || !d3.ok || !d4.ok) return false;
-  d1.text(1, bookFilePath(hash));
-  d3.text(1, bookFilePath(hash));
-  d4.text(1, bookFilePath(hash));
+  if (!d2.ok) return false;
   sqlite3_bind_int64(d2.s, 1, id);
-  return sqlite3_step(d1.s) == SQLITE_DONE && sqlite3_step(d3.s) == SQLITE_DONE && sqlite3_step(d4.s) == SQLITE_DONE &&
-         sqlite3_step(d2.s) == SQLITE_DONE;
+  return ok && sqlite3_step(d2.s) == SQLITE_DONE;
+}
+
+
+std::string localDayString(int64_t when) {
+  std::time_t tt = static_cast<std::time_t>(when);
+  std::tm tmv{};
+  localtime_r(&tt, &tmv);
+  char buf[16];
+  std::strftime(buf, sizeof buf, "%Y-%m-%d", &tmv);
+  return buf;
+}
+
+namespace {
+int localHour(int64_t when) {
+  std::time_t tt = static_cast<std::time_t>(when);
+  std::tm tmv{};
+  localtime_r(&tt, &tmv);
+  return tmv.tm_hour;
+}
+}  // namespace
+
+std::optional<int64_t> Store::recordReading(std::optional<int64_t> session, const std::string& bookPath, int64_t when,
+                                            int seconds, int pages) {
+  if (!session) {
+    Stmt q(impl_->db, "INSERT INTO reading_sessions(book, started, ended) VALUES(?1, ?2, ?2)");
+    if (!q.ok) return std::nullopt;
+    q.text(1, bookPath);
+    sqlite3_bind_int64(q.s, 2, when);
+    if (sqlite3_step(q.s) != SQLITE_DONE) return std::nullopt;
+    session = sqlite3_last_insert_rowid(impl_->db);
+  }
+  {
+    Stmt q(impl_->db, "UPDATE reading_sessions SET ended=?2, seconds=seconds+?3, pages=pages+?4 WHERE id=?1");
+    if (!q.ok) return std::nullopt;
+    sqlite3_bind_int64(q.s, 1, *session);
+    sqlite3_bind_int64(q.s, 2, when);
+    sqlite3_bind_int(q.s, 3, seconds);
+    sqlite3_bind_int(q.s, 4, pages);
+    if (sqlite3_step(q.s) != SQLITE_DONE) return std::nullopt;
+  }
+  {
+    Stmt q(impl_->db,
+           "INSERT INTO reading_log(day, hour, book, seconds, pages) VALUES(?1, ?2, ?3, ?4, ?5) "
+           "ON CONFLICT(day, hour, book) DO UPDATE SET seconds=seconds+?4, pages=pages+?5");
+    if (!q.ok) return std::nullopt;
+    q.text(1, localDayString(when));
+    sqlite3_bind_int(q.s, 2, localHour(when));
+    q.text(3, bookPath);
+    sqlite3_bind_int(q.s, 4, seconds);
+    sqlite3_bind_int(q.s, 5, pages);
+    if (sqlite3_step(q.s) != SQLITE_DONE) return std::nullopt;
+  }
+  return session;
+}
+
+bool Store::markFinished(const std::string& bookPath, int64_t when) {
+  Stmt q(impl_->db, "INSERT OR IGNORE INTO reading_finished(book, finished) VALUES(?1, ?2)");
+  if (!q.ok) return false;
+  q.text(1, bookPath);
+  sqlite3_bind_int64(q.s, 2, when);
+  return sqlite3_step(q.s) == SQLITE_DONE;
+}
+
+std::vector<Store::ReadingDay> Store::readingDays(int64_t from, int64_t to) {
+  std::vector<ReadingDay> out;
+  Stmt q(impl_->db,
+         "SELECT day, SUM(seconds), SUM(pages) FROM reading_log WHERE day BETWEEN ?1 AND ?2 GROUP BY day ORDER BY day");
+  if (!q.ok) return out;
+  q.text(1, localDayString(from));
+  q.text(2, localDayString(to));
+  while (sqlite3_step(q.s) == SQLITE_ROW)
+    out.push_back({colText(q.s, 0), sqlite3_column_int64(q.s, 1), sqlite3_column_int64(q.s, 2)});
+  return out;
+}
+
+std::vector<Store::ReadingHour> Store::readingByHour(int64_t from, int64_t to) {
+  std::vector<ReadingHour> out;
+  Stmt q(impl_->db,
+         "SELECT CAST(strftime('%w', day) AS INTEGER), hour, SUM(seconds) FROM reading_log "
+         "WHERE day BETWEEN ?1 AND ?2 GROUP BY 1, 2");
+  if (!q.ok) return out;
+  q.text(1, localDayString(from));
+  q.text(2, localDayString(to));
+  while (sqlite3_step(q.s) == SQLITE_ROW)
+    out.push_back({sqlite3_column_int(q.s, 0), sqlite3_column_int(q.s, 1), sqlite3_column_int64(q.s, 2)});
+  return out;
+}
+
+Store::SessionSummary Store::sessionSummary(int64_t from, int64_t to) {
+  SessionSummary out;
+  Stmt q(impl_->db,
+         "SELECT COUNT(*), COALESCE(SUM(seconds), 0), COALESCE(SUM(pages), 0) FROM reading_sessions "
+         "WHERE started BETWEEN ?1 AND ?2");
+  if (!q.ok) return out;
+  sqlite3_bind_int64(q.s, 1, from);
+  sqlite3_bind_int64(q.s, 2, to);
+  if (sqlite3_step(q.s) == SQLITE_ROW) {
+    out.count = sqlite3_column_int64(q.s, 0);
+    out.seconds = sqlite3_column_int64(q.s, 1);
+    out.pages = sqlite3_column_int64(q.s, 2);
+  }
+  return out;
+}
+
+int64_t Store::finishedCount(int64_t from, int64_t to) {
+  Stmt q(impl_->db, "SELECT COUNT(*) FROM reading_finished WHERE finished BETWEEN ?1 AND ?2");
+  if (!q.ok) return 0;
+  sqlite3_bind_int64(q.s, 1, from);
+  sqlite3_bind_int64(q.s, 2, to);
+  return sqlite3_step(q.s) == SQLITE_ROW ? sqlite3_column_int64(q.s, 0) : 0;
+}
+
+std::vector<Store::BookReading> Store::bookReadings(int64_t from, int64_t to) {
+  std::vector<BookReading> out;
+  // Reading time and pages are limited to the period by local day; sessions by their start; the finished
+  // time is the book's own and is not limited.
+  Stmt q(impl_->db,
+         "SELECT l.book, l.seconds, l.pages, COALESCE(s.n, 0), f.finished FROM "
+         "(SELECT book, SUM(seconds) AS seconds, SUM(pages) AS pages FROM reading_log "
+         " WHERE day BETWEEN ?1 AND ?2 GROUP BY book) AS l "
+         "LEFT JOIN (SELECT book, COUNT(*) AS n FROM reading_sessions WHERE started BETWEEN ?3 AND ?4 "
+         " GROUP BY book) AS s ON s.book = l.book "
+         "LEFT JOIN reading_finished AS f ON f.book = l.book "
+         "ORDER BY l.seconds DESC, l.book");
+  if (!q.ok) return out;
+  q.text(1, localDayString(from));
+  q.text(2, localDayString(to));
+  sqlite3_bind_int64(q.s, 3, from);
+  sqlite3_bind_int64(q.s, 4, to);
+  while (sqlite3_step(q.s) == SQLITE_ROW) {
+    BookReading b;
+    b.bookPath = colText(q.s, 0);
+    b.seconds = sqlite3_column_int64(q.s, 1);
+    b.pages = sqlite3_column_int64(q.s, 2);
+    b.sessions = sqlite3_column_int64(q.s, 3);
+    if (sqlite3_column_type(q.s, 4) != SQLITE_NULL) b.finished = sqlite3_column_int64(q.s, 4);
+    out.push_back(std::move(b));
+  }
+  return out;
 }
 
 }  // namespace er

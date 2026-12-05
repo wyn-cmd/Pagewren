@@ -52,6 +52,9 @@ struct Highlight {
 // Used to detect the same file being added twice and to name files; not for security.
 std::string hashFile(const std::string& path);
 
+// The local calendar day of a unix time, as YYYY-MM-DD (the day reading statistics are grouped by).
+std::string localDayString(int64_t when);
+
 class Store {
  public:
   // $XDG_DATA_HOME/pagewren/pagewren.db (default ~/.local/share/pagewren/pagewren.db).
@@ -68,6 +71,33 @@ class Store {
 
   std::optional<int> intSetting(const std::string& key);
   bool setIntSetting(const std::string& key, int value);
+
+  // ---- reading statistics (local only; keyed by the book copy's path) ----
+  // Adds reading time and pages to a session (a new one when session is empty) and to the local day and
+  // hour of "when". Returns the session id, or nothing on failure.
+  std::optional<int64_t> recordReading(std::optional<int64_t> session, const std::string& bookPath, int64_t when,
+                                       int seconds, int pages);
+  // Records the first time the book counted as finished; a later call keeps the first time.
+  bool markFinished(const std::string& bookPath, int64_t when);
+  struct ReadingDay { std::string day; int64_t seconds = 0, pages = 0; };  // day: YYYY-MM-DD, local
+  struct ReadingHour { int weekday = 0, hour = 0; int64_t seconds = 0; };  // weekday 0 (Sunday) to 6, local
+  struct SessionSummary { int64_t count = 0, seconds = 0, pages = 0; };
+  struct BookReading {
+    std::string bookPath;
+    int64_t seconds = 0, pages = 0, sessions = 0;
+    std::optional<int64_t> finished;  // not limited to the period
+  };
+  // Totals for the period [from, to] in unix time (from 0 for all time). Reading time is grouped by local day.
+  std::vector<ReadingDay> readingDays(int64_t from, int64_t to);
+  std::vector<ReadingHour> readingByHour(int64_t from, int64_t to);
+  SessionSummary sessionSummary(int64_t from, int64_t to);  // sessions that started in the period
+  int64_t finishedCount(int64_t from, int64_t to);          // books first finished in the period
+  std::vector<BookReading> bookReadings(int64_t from, int64_t to);  // most seconds first
+
+  // Per-book overrides of app settings (keys "font_px" and "theme"). Removed with the library copy.
+  std::optional<int> bookIntSetting(const std::string& bookPath, const std::string& key);
+  bool setBookIntSetting(const std::string& bookPath, const std::string& key, int value);
+  bool removeBookIntSetting(const std::string& bookPath, const std::string& key);
 
   // ---- bookmarks (keyed by the book copy's path, like the reading state) ----
   std::vector<Bookmark> bookmarks(const std::string& bookPath);  // oldest first
