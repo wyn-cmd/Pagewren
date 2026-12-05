@@ -51,6 +51,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.8.1" date="2026-12-05">
+      <description>
+        <p>Release 0.8.1: reading statistics with a daily chart and a weekday-by-hour view, plus a theme and text size for each book.</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-05">
       <description>
         <p>Release 0.8.0: hyphenate text using the book's language, and pick up where you left off from a continue-reading row in the library.</p>
