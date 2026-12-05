@@ -22,6 +22,7 @@ struct AnnotateActions {
   std::function<void()> note;            // "Note" was pressed
   std::function<void()> define;          // "Define" was pressed
   std::function<void()> copy;            // "Copy" was pressed
+  std::function<void()> editRange;       // "Edit range" was pressed (only offered for an existing highlight)
   std::function<void()> remove;          // "Remove" was pressed (only offered for an existing highlight)
   std::function<void()> closed;          // the popover went away, whatever the reason
 };

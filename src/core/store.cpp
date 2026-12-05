@@ -301,6 +301,18 @@ bool Store::setHighlightNote(int64_t id, const std::string& note) {
   return sqlite3_step(q.s) == SQLITE_DONE && sqlite3_changes(impl_->db) == 1;
 }
 
+bool Store::setHighlightRange(int64_t id, const std::string& start, const std::string& end, const std::string& text,
+                              const std::string& chapter) {
+  Stmt q(impl_->db, "UPDATE highlights SET start=?2, end=?3, text=?4, chapter=?5 WHERE id=?1");
+  if (!q.ok) return false;
+  sqlite3_bind_int64(q.s, 1, id);
+  q.text(2, start);
+  q.text(3, end);
+  q.text(4, text);
+  q.text(5, chapter);
+  return sqlite3_step(q.s) == SQLITE_DONE && sqlite3_changes(impl_->db) == 1;
+}
+
 bool Store::removeHighlight(int64_t id) {
   Stmt q(impl_->db, "DELETE FROM highlights WHERE id=?1");
   if (!q.ok) return false;
