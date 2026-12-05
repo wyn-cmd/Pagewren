@@ -13,6 +13,7 @@
 
 #include "kf8.h"
 #include "lvdocview.h"  // crengine: private to this layer
+#include "hyphman.h"
 #include "lvfntman.h"
 
 namespace er {
@@ -105,6 +106,22 @@ std::string stylesheetDirectory() {
 
 std::string toUtf8(const lString32& s) { return UnicodeToUtf8(s).c_str(); }
 
+// Hyphenation dictionaries (crengine's .pattern files, one per language) sit in hyph/ beside the stylesheet, with
+// the same lookup order. Loaded once per process; without them no book is hyphenated.
+void loadHyphenationDictionaries() {
+  static bool loaded = false;
+  if (loaded) return;
+  loaded = true;
+  const std::string relative = stylesheetDirectoryNextToExecutable();
+  for (const std::string& dir : {relative, std::string(ER_CSS_DIR), std::string(ER_CSS_DIR_SOURCE)}) {
+    if (dir.empty() || !std::ifstream(dir + "/hyph/languages.json").good()) continue;
+    if (!HyphMan::initDictionaries(Utf8ToUnicode(lString8((dir + "/hyph/").c_str()))))
+      std::fprintf(stderr, "engine: warning: hyphenation dictionaries did not load from %s\n", dir.c_str());
+    return;
+  }
+  std::fprintf(stderr, "engine: warning: hyph/ dictionaries not found; hyphenation is off\n");
+}
+
 // The stylesheet crengine applies under the book's own CSS.
 std::string styleSheetFor(const std::string& base, const EngineSettings& s, const std::string& face) {
   std::string css = base;
@@ -117,6 +134,8 @@ std::string styleSheetFor(const std::string& base, const EngineSettings& s, cons
     css += "erfill.post, erfill.pre-on { display: block; page-break-before: always; page-break-after: always; }\n";
   }
   if (s.justify) css += "\nbody, p, div { text-align: justify; }\n";
+  // Hyphenation follows the setting even where the book asks for hyphens: none, or says nothing.
+  css += s.hyphenate ? "\nbody, body * { hyphens: auto !important; }\n" : "\nbody, body * { hyphens: none !important; }\n";
   if (s.forceFont && !face.empty()) css += "\nbody, body * { font-family: \"" + face + "\" !important; }\n";
   // A book that paints its own page (Project Gutenberg sets body { background-color: white; color: black })
   // would defeat a dark or sepia theme. For any non-white page colour the theme wins: element backgrounds are
@@ -245,6 +264,7 @@ Engine::~Engine() = default;
 bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s) {
   ER_LOCK;
   if (!globals().ok) return false;
+  loadHyphenationDictionaries();
   std::string face;
   if (registerFamily(s.fontFamily, &face) == 0) {
     face.clear();
@@ -299,7 +319,7 @@ void Engine::apply(int w, int h, const EngineSettings& s) {
   bool same = w == I.w && h == I.h && s.fontFamily == c.fontFamily && s.fontSizePx == c.fontSizePx &&
               s.marginPx == c.marginPx && s.textColor == c.textColor && s.backgroundColor == c.backgroundColor &&
               s.lineSpacingPct == c.lineSpacingPct && s.justify == c.justify && s.forceFont == c.forceFont &&
-              s.spread == c.spread;
+              s.spread == c.spread && s.hyphenate == c.hyphenate;
   if (same) return;
   ldomXPointer here;
   if (!I.stale) here = I.view->getBookmark();  // a stale layout has no meaningful position yet
@@ -318,7 +338,7 @@ void Engine::apply(int w, int h, const EngineSettings& s) {
   if (s.marginPx != c.marginPx) I.view->setPageMargins(lvRect(s.marginPx, s.marginPx, s.marginPx, s.marginPx));
   if (s.lineSpacingPct != c.lineSpacingPct) I.view->setDefaultInterlineSpace(s.lineSpacingPct);
   if (s.justify != c.justify || s.spread != c.spread || s.forceFont != c.forceFont || s.fontFamily != c.fontFamily ||
-      s.textColor != c.textColor || s.backgroundColor != c.backgroundColor)
+      s.textColor != c.textColor || s.backgroundColor != c.backgroundColor || s.hyphenate != c.hyphenate)
     I.view->setStyleSheet(lString8(styleSheetFor(I.baseCss, stored, I.face).c_str()));
   if (s.textColor != c.textColor) I.view->setTextColor(s.textColor);
   if (s.backgroundColor != c.backgroundColor) I.view->setBackgroundColor(s.backgroundColor);

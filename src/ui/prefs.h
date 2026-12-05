@@ -18,6 +18,7 @@ struct Prefs {
   int lineSpacing = 100;          // percent, 100..200
   int margin = 48;                // CSS px, 16..120
   bool justify = false;
+  bool hyphenate = true;          // break words at line ends, using the book's language dictionary
   bool updateCheck = true;        // look for a newer release on GitHub about once a day
   int pageLayout = 2;             // 0: two pages when the window is wide, 1: one page, 2: two pages when they fit
 };

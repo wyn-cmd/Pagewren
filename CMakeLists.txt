@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "build type")
 endif()
-project(pagewren VERSION 0.7.3 LANGUAGES C CXX)
+project(pagewren VERSION 0.8.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 
@@ -88,4 +88,7 @@ endforeach()
 
 # crengine reads this stylesheet at runtime; it is data, not a build artifact.
 install(FILES third_party/crengine/cr3gui/data/epub.css
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/pagewren)
+# Hyphenation dictionaries (crengine .pattern files, one per language), loaded at runtime from hyph/.
+install(DIRECTORY third_party/crengine/cr3gui/data/hyph
         DESTINATION ${CMAKE_INSTALL_DATADIR}/pagewren)

@@ -60,11 +60,11 @@ struct Want {
   int w = 0, h = 0, font = 0, margin = 0;
   std::string family;
   int spacing = 100;
-  bool justify = false, forceFont = false, spread = false;
+  bool justify = false, forceFont = false, spread = false, hyphenate = true;
   uint32_t text = 0, bg = 0xFFFFFF;
   bool operator==(const Want& o) const {
     return w == o.w && h == o.h && font == o.font && margin == o.margin && family == o.family && spacing == o.spacing &&
-           justify == o.justify && forceFont == o.forceFont && spread == o.spread && text == o.text && bg == o.bg;
+           justify == o.justify && forceFont == o.forceFont && spread == o.spread && hyphenate == o.hyphenate && text == o.text && bg == o.bg;
   }
   bool operator!=(const Want& o) const { return !(*this == o); }
   er::EngineSettings settings() const {
@@ -76,6 +76,7 @@ struct Want {
     s.justify = justify;
     s.forceFont = forceFont;
     s.spread = spread;
+    s.hyphenate = hyphenate;
     s.textColor = text;
     s.backgroundColor = bg;
     return s;
@@ -608,6 +609,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
     n.family = prefs_font_family(prefs().fontChoice);
     n.spacing = prefs().lineSpacing;
     n.justify = prefs().justify;
+    n.hyphenate = prefs().hyphenate;
     n.forceFont = prefs().fontChoice != 0;  // the default font leaves the book's own fonts alone
     n.spread = spreadNow;
     n.text = c.text;
