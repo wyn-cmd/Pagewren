@@ -51,6 +51,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.7.3" date="2026-12-05">
+      <description>
+        <p>Release 0.7.3: filter and sort the library, and jump to a page or a percentage in a book.</p>
+      </description>
+    </release>
     <release version="0.7.2" date="2026-12-05">
       <description>
         <p>Release 0.7.2: find text in a book, change a highlight's range by dragging its ends, and search the library by title or author.</p>

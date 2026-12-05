@@ -4,7 +4,9 @@
 #include "reader.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -90,7 +92,8 @@ struct Reader : std::enable_shared_from_this<Reader> {
   std::vector<er::TocEntry> toc;
   bool tocBuilt = false;
 
-  GtkWidget *window = nullptr, *area = nullptr, *split = nullptr, *tocList = nullptr, *pageLabel = nullptr;
+  GtkWidget *window = nullptr, *area = nullptr, *split = nullptr, *tocList = nullptr, *pageButton = nullptr;
+  GtkWidget* jumpEntry = nullptr;  // the jump box, in the page button's popover
   GtkWidget* toolbar = nullptr;
   ErPageView* view = nullptr;
   GtkWidget *side = nullptr, *sideStack = nullptr, *bmStack = nullptr, *bmList = nullptr, *bmButton = nullptr;
@@ -166,7 +169,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
     std::string s = std::to_string(shownPage(cur));
     if (visiblePages() == 2 && cur >= leadPages() && cur + 2 <= total) s += "–" + std::to_string(shownPage(cur) + 1);
     s += " / " + std::to_string(std::max(1, total - leadPages()));
-    gtk_label_set_text(GTK_LABEL(pageLabel), s.c_str());
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(pageButton), s.c_str());
     if (bmButton) {
       updatingBm = true;
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(bmButton), spreadMarked());
@@ -623,6 +626,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
 
   // ---- controls (header bar) that hide while reading ----
   void armHide() {
+    if (pageButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(pageButton))) return;  // the jump box is open
     if (hideTimer) g_source_remove(hideTimer);
     hideTimer = g_timeout_add_seconds(kHideSeconds, hideCb, this);
   }
@@ -706,6 +710,48 @@ struct Reader : std::enable_shared_from_this<Reader> {
     if (!ready()) return;
     engine.goToPage(p);
     afterMove();
+  }
+
+  // Goes to what the jump box holds: a page number as the header shows it ("42"), or a percentage of the
+  // book ("50%"), on the same scale as the library's "N% read". Out-of-range numbers go to the nearest
+  // end. Returns false for text it cannot read.
+  bool jumpTo(const std::string& text) {
+    if (!ready()) return false;
+    std::string s = text;
+    s.erase(0, s.find_first_not_of(" \t"));
+    s.erase(s.find_last_not_of(" \t") + 1);
+    if (s.empty()) return false;
+    int total = engine.pageCount();
+    int target = 0;
+    if (s.back() == '%') {
+      std::string num = s.substr(0, s.size() - 1);
+      char* end = nullptr;
+      double pct = std::strtod(num.c_str(), &end);
+      if (num.empty() || *end != '\0' || !(pct >= 0 && pct <= 100)) return false;
+      target = static_cast<int>(std::lround(pct / 100 * (total - 1)));  // the scale of saveState's progress
+    } else {
+      if (s.size() > 9 || !std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) return false;
+      long n = std::strtol(s.c_str(), nullptr, 10);
+      if (n < 1) return false;
+      target = static_cast<int>(n) - 1 + leadPages();  // shownPage() counts from the first visible page
+    }
+    engine.goToPage(target);  // clamped to the book
+    afterMove();
+    return true;
+  }
+
+  void jumpFromEntry() {
+    if (jumpTo(gtk_editable_get_text(GTK_EDITABLE(jumpEntry)))) {
+      gtk_menu_button_popdown(GTK_MENU_BUTTON(pageButton));
+    } else {
+      gtk_widget_add_css_class(jumpEntry, "error");
+    }
+  }
+
+  // Ctrl+J: shows the controls (the box hangs from the header) and opens the jump box.
+  void openJump() {
+    showControls();
+    gtk_menu_button_popup(GTK_MENU_BUTTON(pageButton));
   }
 
   // ---- layout on a worker thread ----
@@ -1071,6 +1117,7 @@ void resizeCb(int w, int h, gpointer data) {
 // ---- input ----
 gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
+  if (r->pageButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(r->pageButton))) return FALSE;  // the jump box has the keys
   AdwOverlaySplitView* split = ADW_OVERLAY_SPLIT_VIEW(r->split);
   bool ctrl = mods & GDK_CONTROL_MASK;
   if (ctrl && key == GDK_KEY_comma) {
@@ -1138,6 +1185,7 @@ gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, g
       case GDK_KEY_plus: case GDK_KEY_equal: case GDK_KEY_KP_Add: r->changeFont(r->fontIdx + 1); return TRUE;
       case GDK_KEY_minus: case GDK_KEY_KP_Subtract: r->changeFont(r->fontIdx - 1); return TRUE;
       case GDK_KEY_0: case GDK_KEY_KP_0: r->changeFont(nearestFontIndex(kDefaultFont)); return TRUE;
+      case GDK_KEY_j: case GDK_KEY_J: r->openJump(); return TRUE;
       default: return FALSE;
     }
   }
@@ -1392,10 +1440,38 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   adw_header_bar_pack_start(ADW_HEADER_BAR(header), r->bmButton);
   r->title = ADW_WINDOW_TITLE(adw_window_title_new("Pagewren", ""));
   adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), GTK_WIDGET(r->title));
-  r->pageLabel = gtk_label_new("");
-  gtk_widget_add_css_class(r->pageLabel, "dim-label");
-  gtk_widget_add_css_class(r->pageLabel, "numeric");
-  adw_header_bar_pack_end(ADW_HEADER_BAR(header), r->pageLabel);
+  // The page indicator is a button: it opens the jump box (Ctrl+J) for a page number or a percentage.
+  r->pageButton = gtk_menu_button_new();
+  gtk_widget_add_css_class(r->pageButton, "flat");
+  gtk_widget_add_css_class(r->pageButton, "numeric");
+  gtk_widget_set_tooltip_text(r->pageButton, "Go to a page or percentage (Ctrl+J)");
+  GtkWidget* jumpBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+  gtk_widget_set_margin_top(jumpBox, 12);
+  gtk_widget_set_margin_bottom(jumpBox, 12);
+  gtk_widget_set_margin_start(jumpBox, 12);
+  gtk_widget_set_margin_end(jumpBox, 12);
+  GtkWidget* jumpHint = gtk_label_new("Go to page or percentage");
+  gtk_widget_add_css_class(jumpHint, "dim-label");
+  r->jumpEntry = gtk_entry_new();
+  gtk_entry_set_placeholder_text(GTK_ENTRY(r->jumpEntry), "42 or 50%");
+  gtk_editable_set_width_chars(GTK_EDITABLE(r->jumpEntry), 12);
+  gtk_box_append(GTK_BOX(jumpBox), jumpHint);
+  gtk_box_append(GTK_BOX(jumpBox), r->jumpEntry);
+  GtkWidget* jumpPopover = gtk_popover_new();
+  gtk_popover_set_child(GTK_POPOVER(jumpPopover), jumpBox);
+  gtk_menu_button_set_popover(GTK_MENU_BUTTON(r->pageButton), jumpPopover);
+  g_signal_connect(r->jumpEntry, "activate", G_CALLBACK(+[](GtkEntry*, gpointer d) {
+    static_cast<Reader*>(d)->jumpFromEntry();
+  }), r.get());
+  g_signal_connect(r->jumpEntry, "changed", G_CALLBACK(+[](GtkEditable* e, gpointer) {
+    gtk_widget_remove_css_class(GTK_WIDGET(e), "error");
+  }), nullptr);
+  g_signal_connect(jumpPopover, "closed", G_CALLBACK(+[](GtkPopover*, gpointer d) {
+    Reader* k = static_cast<Reader*>(d);
+    gtk_editable_set_text(GTK_EDITABLE(k->jumpEntry), "");
+    gtk_widget_remove_css_class(k->jumpEntry, "error");
+  }), r.get());
+  adw_header_bar_pack_end(ADW_HEADER_BAR(header), r->pageButton);
   GtkWidget* prefsButton = gtk_button_new_from_icon_name("preferences-system-symbolic");
   gtk_widget_set_tooltip_text(prefsButton, "Preferences (Ctrl+,)");
   g_signal_connect_swapped(prefsButton, "clicked", G_CALLBACK(+[](gpointer d) {
