@@ -142,6 +142,71 @@ int main() {
     CHECK(s->addBookmark("/old.epub", "/p", "", "x"));  // the v3 table exists after upgrading
     CHECK(s->addHighlight("/old.epub", "/p.0", "/p.3", "xyz", "", 0));  // and the v4 one
   }
+  // Per-book settings: one value per book and key, kept apart per book, removed with the library copy.
+  {
+    auto s = er::Store::open(db.string());
+    CHECK(s);
+    CHECK(!s->bookIntSetting("/x.epub", "theme"));
+    CHECK(s->setBookIntSetting("/x.epub", "theme", 2));
+    CHECK(s->setBookIntSetting("/x.epub", "font_px", 26));
+    CHECK(s->setBookIntSetting("/x.epub", "theme", 3));  // upsert
+    CHECK(s->bookIntSetting("/x.epub", "theme") == 3);
+    CHECK(s->bookIntSetting("/x.epub", "font_px") == 26);
+    CHECK(!s->bookIntSetting("/y.epub", "theme"));
+    CHECK(s->intSetting("font_px") == 28);  // the app-wide value is untouched
+    CHECK(s->removeBookIntSetting("/x.epub", "font_px"));
+    CHECK(!s->bookIntSetting("/x.epub", "font_px"));
+    CHECK(s->bookIntSetting("/x.epub", "theme") == 3);
+    std::string h = "abcdef0123456789";
+    std::string copy = s->bookFilePath(h);
+    std::ofstream(copy, std::ios::binary) << "copy";
+    auto id = s->addLibraryEntry(h, "T", "A");
+    CHECK(id);
+    CHECK(s->setBookIntSetting(copy, "theme", 1));
+    CHECK(s->removeLibraryEntry(*id));
+    CHECK(!s->bookIntSetting(copy, "theme"));
+  }
+
+  // Reading statistics: sessions, per-day and per-hour totals, finishes, and removal with the library copy.
+  {
+    auto s = er::Store::open(db.string());
+    CHECK(s);
+    const int64_t t0 = 1767225600;  // 2026-01-01 00:00 UTC
+    auto sess = s->recordReading(std::nullopt, "/r.epub", t0 + 36000, 0, 2);
+    CHECK(sess);
+    CHECK(s->recordReading(sess, "/r.epub", t0 + 36060, 60, 2));
+    CHECK(s->recordReading(sess, "/r.epub", t0 + 36120, 60, 2));
+    auto sess2 = s->recordReading(std::nullopt, "/q.epub", t0 + 2 * 86400 + 72000, 0, 1);
+    CHECK(sess2 && *sess2 != *sess);
+    auto days = s->readingDays(0, t0 + 5 * 86400);
+    CHECK(days.size() == 2);
+    CHECK(days[0].day == er::localDayString(t0 + 36000) && days[0].seconds == 120 && days[0].pages == 6);
+    CHECK(days[1].day == er::localDayString(t0 + 2 * 86400 + 72000) && days[1].pages == 1);
+    int64_t hourSum = 0;
+    for (auto& h : s->readingByHour(0, t0 + 5 * 86400)) hourSum += h.seconds;
+    CHECK(hourSum == 120);
+    auto ss = s->sessionSummary(0, t0 + 5 * 86400);
+    CHECK(ss.count == 2 && ss.seconds == 120 && ss.pages == 7);
+    CHECK(s->markFinished("/r.epub", t0 + 100));
+    CHECK(s->markFinished("/r.epub", t0 + 999));  // ignored: the first time stays
+    CHECK(s->finishedCount(0, t0 + 5000) == 1);
+    CHECK(s->finishedCount(t0 + 200, t0 + 5000) == 0);
+    auto books = s->bookReadings(0, t0 + 5 * 86400);
+    CHECK(books.size() == 2 && books[0].bookPath == "/r.epub" && books[0].seconds == 120 && books[0].sessions == 1);
+    CHECK(books[0].finished && *books[0].finished == t0 + 100);
+    // A library copy's statistics go with it.
+    std::string h = "fedcba9876543210";
+    std::string copy = s->bookFilePath(h);
+    std::ofstream(copy, std::ios::binary) << "copy";
+    auto id = s->addLibraryEntry(h, "T", "A");
+    CHECK(id);
+    CHECK(s->recordReading(std::nullopt, copy, t0 + 40000, 30, 3));
+    CHECK(s->markFinished(copy, t0 + 40000));
+    CHECK(s->removeLibraryEntry(*id));
+    CHECK(s->bookReadings(0, t0 + 5 * 86400).size() == 2);
+    CHECK(s->finishedCount(0, t0 + 50000) == 1);
+  }
+
   fs::remove_all(dir);
   std::puts("store ok");
   return 0;
