@@ -339,3 +339,11 @@ Limit: the spread flip and the accent colour have not been viewed in the real wi
 - Version bumped to 0.7.2 across CMake, packaging, AppStream and README.
 
 Limit: the find bar, the edit handles and the library search were compiled and run but not viewed in the real window. All five `ctest` tests pass.
+
+## 29. Release 0.7.3 (2026-12-05)
+
+- The library search bar has a status filter (all books, new, in progress, finished) and a sort order (recently read, title, author, date added, progress) beside the text entry. Both apply on top of the search. "In progress" and "finished" split at 99.5% read, the same threshold as the card's status label. Closing the search bar clears the text and the status filter but keeps the sort order.
+- The page indicator in the reader is a button. Clicking it, or pressing Ctrl+J, opens a box that takes a page number as shown in the header or a percentage of the book. Out-of-range numbers go to the nearest end. While the box is open it takes the keyboard and the controls do not hide.
+- Version bumped to 0.7.3 across CMake, packaging, AppStream and README.
+
+Limit: the new drop-downs and the jump box were compiled; all five `ctest` tests pass. They have not been viewed in the real window.
