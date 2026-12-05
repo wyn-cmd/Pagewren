@@ -100,6 +100,7 @@ void annotate_popover_show(GtkWidget* parent, const GdkRectangle& rect, int curr
   gtk_box_append(GTK_BOX(col), actionButton("document-edit-symbolic", hasNote ? "Edit note" : "Add note", wrap(&AnnotateActions::note)));
   gtk_box_append(GTK_BOX(col), actionButton("system-search-symbolic", "Define", wrap(&AnnotateActions::define)));
   gtk_box_append(GTK_BOX(col), actionButton("edit-copy-symbolic", "Copy", wrap(&AnnotateActions::copy)));
+  if (existing) gtk_box_append(GTK_BOX(col), actionButton("edit-select-all-symbolic", "Edit range", wrap(&AnnotateActions::editRange)));
   if (existing) gtk_box_append(GTK_BOX(col), actionButton("user-trash-symbolic", "Remove highlight", wrap(&AnnotateActions::remove)));
   gtk_popover_set_child(GTK_POPOVER(pop), col);
 

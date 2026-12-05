@@ -81,6 +81,9 @@ class Store {
                                       const std::string& text, const std::string& chapter, int color);
   bool setHighlightColor(int64_t id, int color);
   bool setHighlightNote(int64_t id, const std::string& note);
+  // Moves a highlight to another range. The text and chapter are the ones at the new range.
+  bool setHighlightRange(int64_t id, const std::string& start, const std::string& end, const std::string& text,
+                         const std::string& chapter);
   bool removeHighlight(int64_t id);
 
   // ---- library ----

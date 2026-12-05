@@ -1,5 +1,5 @@
 Name:           pagewren
-Version:        0.7.1
+Version:        0.7.2
 Release:        1%{?dist}
 Summary:        Lightweight e-book reader (EPUB, MOBI, AZW3) for Linux
 
@@ -95,6 +95,9 @@ fi
 %{_datadir}/pagewren/dictionaries/wordnet/
 
 %changelog
+* Sat Dec 05 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.7.2-1
+- Release 0.7.2: find in book, edit highlight ranges and search the library
+
 * Fri Dec 04 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.7.1-1
 - Release 0.7.1: book flip in spreads and a coral accent colour
 

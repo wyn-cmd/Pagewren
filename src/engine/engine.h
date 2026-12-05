@@ -103,6 +103,14 @@ class Engine {
   std::vector<Rect> rangeRects(const std::string& start, const std::string& end);
   // Page (0-based, current layout) holding the start of a range, or -1 if invalid.
   int pageOfRange(const std::string& start, const std::string& end);
+  // The next occurrence of `pattern` after position `from` (the previous one before it when forward is
+  // false), searching the whole book in document order. An empty `from` starts at the beginning of the book
+  // (the end, when backward). Matches may cross inline markup within a block. False if there is none. Whole-book
+  // work: a search with no match reads the rest of the book.
+  bool findText(const std::string& pattern, const std::string& from, bool forward, bool caseInsensitive, TextRange& out);
+  // Moves one end of a range to the word under a point: the result runs from that word to `fixed`, in whichever
+  // order they fall. False if the point is not over text or `fixed` is not a valid position for this book.
+  bool rangeToPoint(const std::string& fixed, int x, int y, TextRange& out);
 
   std::string title() const;
   std::string author() const;
