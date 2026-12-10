@@ -20,6 +20,8 @@ struct LibraryEntry {
   int64_t id = 0;
   std::string hash;       // content hash; names the copy and the cover file
   std::string title, author;
+  std::string series;       // empty: not in a series
+  double seriesIndex = 0;   // position in the series; 0 if unknown
   std::string path;       // absolute path of the library's copy; this is also the reading-state key
   std::string coverPath;  // absolute path of the cover thumbnail (PNG); the file may not exist
   int64_t added = 0;      // unix time
@@ -128,7 +130,15 @@ class Store {
   std::optional<LibraryEntry> libraryEntryByHash(const std::string& hash);
   // Records a book whose copy is already at bookFilePath(hash). Returns the new id, or nullopt if
   // the hash is already in the library or the write failed.
-  std::optional<int64_t> addLibraryEntry(const std::string& hash, const std::string& title, const std::string& author);
+  std::optional<int64_t> addLibraryEntry(const std::string& hash, const std::string& title, const std::string& author,
+                                         const std::string& series = "", double seriesIndex = 0);
+  // Edits the details the library shows (the book file is not touched). Marks the series as settled, so the reader
+  // does not fill it in from the book later. False if there is no such book.
+  bool setLibraryDetails(int64_t id, const std::string& title, const std::string& author, const std::string& series,
+                         double seriesIndex);
+  // For books imported before the library knew about series: records the series read from the book itself, once.
+  // Does nothing for a book whose series was already read or edited, or one that is not in the library.
+  bool fillLibrarySeries(const std::string& bookPath, const std::string& series, double seriesIndex);
   // Deletes the copy and the cover from disk, then the library row and the reading state. Returns
   // false, changing nothing in the database, if the copy cannot be deleted.
   bool removeLibraryEntry(int64_t id);

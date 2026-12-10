@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <memory>
@@ -29,7 +31,7 @@ constexpr int kShelfCoverW = 100, kShelfCoverH = 150;  // continue-reading cover
 
 // The status filter and the sort order of the grid. Both apply on top of the search.
 enum class StatusFilter { All, New, Reading, Finished };
-enum class SortOrder { Recent, Title, Author, Added, Progress };
+enum class SortOrder { Recent, Title, Author, Series, Added, Progress };
 
 // A book shows "Finished" from this progress on (the same threshold as the card's status label).
 constexpr double kFinishedAt = 0.995;
@@ -50,6 +52,15 @@ std::string foldText(const std::string& s) {
   std::string out = f;
   g_free(f);
   return out;
+}
+
+// "Series #2", "Series #1.5", or just "Series" when the book has no number.
+std::string seriesLabel(const er::LibraryEntry& e) {
+  if (e.series.empty()) return "";
+  if (e.seriesIndex <= 0) return e.series;
+  char n[32];
+  std::snprintf(n, sizeof n, "%g", e.seriesIndex);
+  return e.series + " #" + n;
 }
 
 struct Library;
@@ -121,6 +132,8 @@ struct ImportJob {
   std::string hash, title, author, error;
   bool copied = false;  // the worker created the copy (so it may delete it again)
   bool openAfter = false;  // open the library copy in a reader once it is in the library
+  std::string series;      // from the book, if it names one
+  double seriesIndex = 0;
 };
 
 struct Library : std::enable_shared_from_this<Library> {
@@ -145,7 +158,7 @@ struct Library : std::enable_shared_from_this<Library> {
   bool matches(const er::LibraryEntry& e) const {
     if (!inStatus(e, status)) return false;
     if (query.empty()) return true;
-    gchar* f = g_utf8_casefold((e.title + " " + e.author).c_str(), -1);
+    gchar* f = g_utf8_casefold((e.title + " " + e.author + " " + e.series).c_str(), -1);
     std::string hay = f;
     g_free(f);
     for (auto& w : query)
@@ -183,10 +196,20 @@ struct Library : std::enable_shared_from_this<Library> {
       std::stable_sort(v.begin(), v.end(), [&](size_t x, size_t y) { return entries[x].progress > entries[y].progress; });
       return;
     }
-    std::vector<std::string> title(entries.size()), author(entries.size());
+    std::vector<std::string> title(entries.size()), author(entries.size()), series(entries.size());
     for (size_t i : v) {
       title[i] = foldText(entries[i].title);
       author[i] = foldText(entries[i].author);
+      series[i] = foldText(entries[i].series);
+    }
+    if (order == SortOrder::Series) {  // a series together, in reading order; books with no series after the others
+      std::stable_sort(v.begin(), v.end(), [&](size_t x, size_t y) {
+        if (series[x].empty() != series[y].empty()) return series[y].empty();
+        if (series[x] != series[y]) return series[x] < series[y];
+        if (entries[x].seriesIndex != entries[y].seriesIndex) return entries[x].seriesIndex < entries[y].seriesIndex;
+        return title[x] < title[y];
+      });
+      return;
     }
     if (order == SortOrder::Title) {
       std::stable_sort(v.begin(), v.end(), [&](size_t x, size_t y) {
@@ -236,7 +259,8 @@ struct Library : std::enable_shared_from_this<Library> {
     if (!sameOrder) { reload(); return; }
     bool shelfChanged = false;
     for (size_t i = 0; i < fresh.size(); ++i) {
-      bool changed = fresh[i].started != entries[i].started || fresh[i].progress != entries[i].progress;
+      bool changed = fresh[i].started != entries[i].started || fresh[i].progress != entries[i].progress ||
+                     fresh[i].series != entries[i].series || fresh[i].seriesIndex != entries[i].seriesIndex;
       entries[i] = fresh[i];
       if (changed) {
         shelfChanged = true;
@@ -269,6 +293,7 @@ struct Library : std::enable_shared_from_this<Library> {
   void startNext();
   void finishBatch();
   void askRemove(const std::string& id);
+  void askEdit(const std::string& id);
 };
 
 void importWorker(GTask* task, gpointer, gpointer data, GCancellable*) {
@@ -307,6 +332,8 @@ void importWorker(GTask* task, gpointer, gpointer data, GCancellable*) {
   j->title = tidy(info.title);
   if (j->title.empty()) j->title = std::filesystem::path(j->src).stem().string();
   j->author = tidy(info.author);
+  j->series = tidy(info.series);
+  j->seriesIndex = info.seriesIndex;
   g_task_return_boolean(task, TRUE);
 }
 
@@ -323,7 +350,7 @@ void importDone(GObject*, GAsyncResult*, gpointer data) {
     ++s.duplicates;
     s.lastTitle = j->title;
     inLibrary = true;
-  } else if (lib->store->addLibraryEntry(j->hash, j->title, j->author)) {
+  } else if (lib->store->addLibraryEntry(j->hash, j->title, j->author, j->series, j->seriesIndex)) {
     ++s.added;
     s.lastTitle = j->title;
     inLibrary = true;
@@ -349,7 +376,7 @@ void Library::startNext() {
   importing = true;
   gtk_widget_set_visible(spinner, TRUE);
   gtk_spinner_set_spinning(GTK_SPINNER(spinner), TRUE);
-  ImportJob* j = new ImportJob{shared_from_this(), queue.front(), "", "", "", "", false, false};
+  ImportJob* j = new ImportJob{shared_from_this(), queue.front(), "", "", "", "", false, false, "", 0};
   queue.pop_front();
   j->openAfter = openAfter.erase(j->src) > 0;
   GTask* t = g_task_new(nullptr, nullptr, importDone, j);
@@ -418,11 +445,104 @@ void Library::askRemove(const std::string& id) {
   adw_dialog_present(d, window);
 }
 
+// ---- editing a book's details ----
+struct EditData {
+  std::shared_ptr<Library> lib;
+  int64_t id;
+  AdwDialog* dialog;
+  GtkWidget *title, *author, *series, *number;
+};
+
+void editSave(GtkButton*, gpointer data) {
+  EditData* d = static_cast<EditData*>(data);
+  Library& lib = *d->lib;
+  if (lib.closed) return;
+  auto text = [](GtkWidget* row) { return tidy(gtk_editable_get_text(GTK_EDITABLE(row))); };
+  std::string title = text(d->title), author = text(d->author), series = text(d->series), number = text(d->number);
+  bool ok = true;
+  if (title.empty()) {
+    gtk_widget_add_css_class(d->title, "error");
+    ok = false;
+  }
+  double index = 0;
+  if (!number.empty()) {
+    char* end = nullptr;
+    index = std::strtod(number.c_str(), &end);
+    if (*end != '\0' || !(index > 0 && index < 100000)) {
+      gtk_widget_add_css_class(d->number, "error");
+      ok = false;
+    }
+  }
+  if (!ok) return;
+  if (lib.store->setLibraryDetails(d->id, title, author, series, index)) {
+    lib.reload();
+    lib.toast("Details saved");
+  } else {
+    lib.toast("Could not save the details.");
+  }
+  adw_dialog_close(d->dialog);
+}
+
+void Library::askEdit(const std::string& id) {
+  const er::LibraryEntry* e = find(id.c_str());
+  if (!e) return;
+  AdwDialog* dlg = adw_dialog_new();
+  adw_dialog_set_title(dlg, "Book Details");
+  adw_dialog_set_content_width(dlg, 420);
+  GtkWidget* group = adw_preferences_group_new();
+  auto row = [&](const char* label, const std::string& value) {
+    GtkWidget* r = adw_entry_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), label);
+    gtk_editable_set_text(GTK_EDITABLE(r), value.c_str());
+    g_signal_connect(r, "changed", G_CALLBACK(+[](GtkEditable* w, gpointer) { gtk_widget_remove_css_class(GTK_WIDGET(w), "error"); }), nullptr);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), r);
+    return r;
+  };
+  char n[32] = "";
+  if (e->seriesIndex > 0) std::snprintf(n, sizeof n, "%g", e->seriesIndex);
+  auto* d = new EditData{shared_from_this(), e->id, dlg, nullptr, nullptr, nullptr, nullptr};
+  d->title = row("Title", e->title);
+  d->author = row("Author", e->author);
+  d->series = row("Series", e->series);
+  d->number = row("Number in series", n);
+
+  GtkWidget* cancel = gtk_button_new_with_label("Cancel");
+  GtkWidget* save = gtk_button_new_with_label("Save");
+  gtk_widget_add_css_class(save, "suggested-action");
+  g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(adw_dialog_close), dlg);
+  g_signal_connect(save, "clicked", G_CALLBACK(editSave), d);
+  GtkWidget* header = adw_header_bar_new();
+  adw_header_bar_set_show_start_title_buttons(ADW_HEADER_BAR(header), FALSE);
+  adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(header), FALSE);
+  adw_header_bar_pack_start(ADW_HEADER_BAR(header), cancel);
+  adw_header_bar_pack_end(ADW_HEADER_BAR(header), save);
+  GtkWidget* note = gtk_label_new("These details are kept in Pagewren’s library. The book file is not changed.");
+  gtk_label_set_wrap(GTK_LABEL(note), TRUE);
+  gtk_label_set_xalign(GTK_LABEL(note), 0);
+  gtk_widget_add_css_class(note, "dim-label");
+  gtk_widget_add_css_class(note, "caption");
+  GtkWidget* body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+  gtk_widget_set_margin_top(body, 12);
+  gtk_widget_set_margin_bottom(body, 18);
+  gtk_widget_set_margin_start(body, 18);
+  gtk_widget_set_margin_end(body, 18);
+  gtk_box_append(GTK_BOX(body), group);
+  gtk_box_append(GTK_BOX(body), note);
+  GtkWidget* view = adw_toolbar_view_new();
+  adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
+  adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), body);
+  adw_dialog_set_child(dlg, view);
+  adw_dialog_set_default_widget(dlg, save);
+  adw_dialog_set_focus(dlg, d->title);
+  g_object_set_data_full(G_OBJECT(dlg), "edit", d, [](gpointer p) { delete static_cast<EditData*>(p); });
+  adw_dialog_present(dlg, window);
+}
+
 // ---- cards (one per visible grid cell, recycled) ----
 struct Card {
   Library* lib = nullptr;
   std::string id;  // entry id currently bound
-  GtkWidget *picture, *placeholder, *title, *author, *progress, *status, *menu;
+  GtkWidget *picture, *placeholder, *title, *series, *author, *progress, *status, *menu;
   bool hovering = false;
   void syncMenu() {  // the "..." button shows on hover, while its menu is open, or when focused
     bool show = hovering || gtk_menu_button_get_active(GTK_MENU_BUTTON(menu)) || gtk_widget_has_focus(menu);
@@ -435,6 +555,13 @@ void cardRemoveClicked(GtkButton* b, gpointer data) {
   GtkWidget* pop = gtk_widget_get_ancestor(GTK_WIDGET(b), GTK_TYPE_POPOVER);
   if (pop) gtk_popover_popdown(GTK_POPOVER(pop));
   c->lib->askRemove(c->id);
+}
+
+void cardEditClicked(GtkButton* b, gpointer data) {
+  Card* c = static_cast<Card*>(data);
+  GtkWidget* pop = gtk_widget_get_ancestor(GTK_WIDGET(b), GTK_TYPE_POPOVER);
+  if (pop) gtk_popover_popdown(GTK_POPOVER(pop));
+  c->lib->askEdit(c->id);
 }
 
 void cardContextMenu(GtkGesture*, gpointer data) {
@@ -472,8 +599,14 @@ void factorySetup(GtkSignalListItemFactory*, GtkListItem* item, gpointer lib) {
   GtkWidget* remove = gtk_button_new_with_label("Remove from Library…");
   gtk_widget_add_css_class(remove, "flat");
   g_signal_connect(remove, "clicked", G_CALLBACK(cardRemoveClicked), c);
+  GtkWidget* edit = gtk_button_new_with_label("Edit Details…");
+  gtk_widget_add_css_class(edit, "flat");
+  g_signal_connect(edit, "clicked", G_CALLBACK(cardEditClicked), c);
+  GtkWidget* menuBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_box_append(GTK_BOX(menuBox), edit);
+  gtk_box_append(GTK_BOX(menuBox), remove);
   GtkWidget* pop = gtk_popover_new();
-  gtk_popover_set_child(GTK_POPOVER(pop), remove);
+  gtk_popover_set_child(GTK_POPOVER(pop), menuBox);
   gtk_menu_button_set_popover(GTK_MENU_BUTTON(c->menu), pop);
   gtk_widget_set_opacity(c->menu, 0);
   g_signal_connect_swapped(c->menu, "notify::active", G_CALLBACK(+[](gpointer d) { static_cast<Card*>(d)->syncMenu(); }), c);
@@ -504,6 +637,12 @@ void factorySetup(GtkSignalListItemFactory*, GtkListItem* item, gpointer lib) {
   gtk_label_set_ellipsize(GTK_LABEL(c->title), PANGO_ELLIPSIZE_END);
   gtk_label_set_max_width_chars(GTK_LABEL(c->title), 18);
   gtk_widget_add_css_class(c->title, "heading");
+  c->series = gtk_label_new("");
+  gtk_label_set_xalign(GTK_LABEL(c->series), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(c->series), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars(GTK_LABEL(c->series), 18);
+  gtk_widget_add_css_class(c->series, "dim-label");
+  gtk_widget_add_css_class(c->series, "caption");
   c->author = gtk_label_new("");
   gtk_label_set_xalign(GTK_LABEL(c->author), 0);
   gtk_label_set_ellipsize(GTK_LABEL(c->author), PANGO_ELLIPSIZE_END);
@@ -525,6 +664,7 @@ void factorySetup(GtkSignalListItemFactory*, GtkListItem* item, gpointer lib) {
   gtk_widget_set_margin_end(box, 10);
   gtk_box_append(GTK_BOX(box), overlay);
   gtk_box_append(GTK_BOX(box), c->title);
+  gtk_box_append(GTK_BOX(box), c->series);
   gtk_box_append(GTK_BOX(box), c->author);
   gtk_box_append(GTK_BOX(box), c->progress);
   gtk_box_append(GTK_BOX(box), c->status);
@@ -564,7 +704,11 @@ void factoryBind(GtkSignalListItemFactory*, GtkListItem* item, gpointer) {
   gtk_label_set_text(GTK_LABEL(c->title), e->title.c_str());
   gtk_label_set_text(GTK_LABEL(c->author), e->author.c_str());
   gtk_widget_set_visible(c->author, !e->author.empty());
+  std::string seriesText = seriesLabel(*e);
+  gtk_label_set_text(GTK_LABEL(c->series), seriesText.c_str());
+  gtk_widget_set_visible(c->series, !seriesText.empty());
   std::string tip = e->author.empty() ? e->title : e->title + "\n" + e->author;
+  if (!seriesText.empty()) tip += "\n" + seriesText;
   gtk_widget_set_tooltip_text(gtk_list_item_get_child(item), tip.c_str());
   int pct = static_cast<int>(e->progress * 100 + 0.5);
   gtk_widget_set_visible(c->progress, e->started && pct < 100);
@@ -870,11 +1014,11 @@ void library_window_show(GtkApplication* app, er::Store* store) {
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
   // The search bar sits under the header and opens with Ctrl+F or the magnifier button.
   lib->searchEntry = gtk_search_entry_new();
-  gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(lib->searchEntry), "Title or author");
+  gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(lib->searchEntry), "Title, author or series");
   lib->searchBar = gtk_search_bar_new();
   // The status and sort drop-downs sit beside the search entry, in the same bar.
   static const char* const kStatusNames[] = {"All books", "New", "In progress", "Finished", nullptr};
-  static const char* const kSortNames[] = {"Recently read", "Title", "Author", "Date added", "Progress", nullptr};
+  static const char* const kSortNames[] = {"Recently read", "Title", "Author", "Series", "Date added", "Progress", nullptr};
   lib->statusDrop = gtk_drop_down_new_from_strings(kStatusNames);
   gtk_widget_set_tooltip_text(lib->statusDrop, "Show books by reading status");
   lib->sortDrop = gtk_drop_down_new_from_strings(kSortNames);

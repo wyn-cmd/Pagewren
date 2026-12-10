@@ -5,7 +5,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <mutex>
 #include <set>
@@ -603,6 +605,85 @@ bool Engine::findText(const std::string& pattern, const std::string& from, bool 
   return found.length() > 0 && fillRange(*found[0], out);
 }
 
+namespace {
+
+// A short marker that reads as a note reference: "1", "[12]", "*", "†", "a". Two letters in a row ("Index", "Notes")
+// are a word, so that link jumps instead of showing a note.
+bool looksLikeNoteMarker(const std::string& text) {
+  if (text.empty() || text.size() > 10) return false;
+  for (size_t i = 0; i + 1 < text.size(); ++i)
+    if (std::isalpha(static_cast<unsigned char>(text[i])) && std::isalpha(static_cast<unsigned char>(text[i + 1]))) return false;
+  return true;
+}
+
+constexpr size_t kMaxNoteChars = 1500;  // a longer destination is a chapter or section, not a note
+
+// The text a footnote link points at: the destination element, or the block holding it when the destination is
+// an empty anchor. Empty if there is none or it is too long to be a note.
+std::string noteTextAt(ldomNode* dest) {
+  for (int depth = 0; dest && depth < 4; ++depth, dest = dest->getParentNode()) {
+    std::string t = tidyText(dest->getText(' '));
+    if (t.size() > kMaxNoteChars) return "";
+    if (!t.empty()) return t;
+  }
+  return "";
+}
+
+}  // namespace
+
+bool Engine::linkAt(int x, int y, LinkTarget& out) {
+  ER_LOCK;
+  out = LinkTarget();
+  if (!impl_->view) return false;
+  impl_->ensureLayout();
+  LVDocView* view = impl_->view.get();
+  ldomXPointer p = view->getNodeByPoint(lvPoint(x, y), true, false);
+  if (p.isNull()) return false;
+  ldomXPointer a;
+  lString32 href = p.getHRef(a);
+  if (href.empty()) return false;
+  ldomNode* an = a.getNode();
+  if (an) out.text = tidyText(an->getText(' '));
+  if (href[0] == '#') {
+    // The importer rewrites links between a book's files to "#<file>_ <id>", so every internal link is an id lookup.
+    ldomDocument* doc = view->getDocument();
+    lString32 id = href.substr(1);
+    ldomNode* dest = id.empty() ? nullptr : doc->getNodeById(doc->getAttrValueIndex(id.c_str()));
+    if (!dest) {
+      lString32 decoded = DecodeHTMLUrlString(id);
+      if (decoded != id) dest = doc->getNodeById(doc->getAttrValueIndex(decoded.c_str()));
+    }
+    if (!dest) return false;
+    out.position = toUtf8(ldomXPointer(dest, 0).toString());
+    if (out.position.empty()) return false;
+    if (looksLikeNoteMarker(out.text) || out.text.empty()) out.note = noteTextAt(dest);
+  } else {
+    int colon = href.pos(":");
+    int slash = href.pos("/");
+    if (colon <= 0 || (slash >= 0 && slash < colon)) return false;  // a relative link the importer could not place
+    out.external = true;
+    out.url = toUtf8(href);
+  }
+  // Where it is: the line box of the link that holds the point, or the point itself.
+  out.rect = {x, y, 1, 1};
+  if (an) {
+    ldomXRange r(an, true);
+    LVArray<lvRect> rects;
+    r.getSegmentRects(rects);
+    bool placed = false;
+    for (int i = 0; i < rects.length(); ++i) {
+      lvPoint tl(rects[i].left, rects[i].top), br(rects[i].right, rects[i].bottom);
+      if (!view->docToWindowPoint(tl) || !view->docToWindowPoint(br, true)) continue;
+      if (br.x <= tl.x || br.y <= tl.y) continue;
+      bool inside = x >= tl.x && x < br.x && y >= tl.y && y < br.y;
+      if (inside || !placed) out.rect = {tl.x, tl.y, br.x - tl.x, br.y - tl.y};
+      placed = placed || inside;
+      if (inside) break;
+    }
+  }
+  return true;
+}
+
 bool Engine::rangeToPoint(const std::string& fixed, int x, int y, TextRange& out) {
   ER_LOCK;
   if (!impl_->view || fixed.empty()) return false;
@@ -650,6 +731,8 @@ bool Engine::readInfo(const std::string& path, int thumbW, int thumbH, BookInfo&
   ER_LOCK;
   out.title = e.title();
   out.author = e.author();
+  out.series = e.series();
+  out.seriesIndex = out.series.empty() ? 0 : e.seriesIndex();
   LVStreamRef stream = e.impl_->view->getCoverPageImageStream();
   if (stream.isNull() || thumbW <= 0 || thumbH <= 0) return true;
   LVImageSourceRef img = LVCreateStreamCopyImageSource(stream);
@@ -679,6 +762,20 @@ std::string Engine::title() const {
 std::string Engine::author() const {
   ER_LOCK;
   return impl_->view ? toUtf8(impl_->view->getAuthors()) : "";
+}
+std::string Engine::series() const {
+  ER_LOCK;
+  return impl_->view ? toUtf8(impl_->view->getSeriesName()) : "";
+}
+double Engine::seriesIndex() const {
+  ER_LOCK;
+  if (!impl_->view || impl_->view->getSeriesName().empty()) return 0;
+  // The raw string, not LVDocView::getSeriesNumber(): that one is an int, and EPUB 3 group-position (like Calibre's
+  // series_index) may be "1.5".
+  std::string s = toUtf8(impl_->view->getDocProps()->getStringDef(DOC_PROP_SERIES_NUMBER));
+  char* end = nullptr;
+  double v = std::strtod(s.c_str(), &end);
+  return end != s.c_str() && v > 0 && v < 100000 ? v : 0;
 }
 
 }  // namespace er

@@ -207,6 +207,40 @@ int main() {
     CHECK(s->finishedCount(0, t0 + 50000) == 1);
   }
 
+  // Series and edited details: stored with the entry, edited in place, filled in once for an older row.
+  {
+    auto s = er::Store::open(db.string());
+    CHECK(s);
+    auto id = s->addLibraryEntry("1111111111111111", "Dune", "Frank Herbert", "Dune Chronicles", 1);
+    CHECK(id);
+    auto list = s->libraryEntries();
+    CHECK(list.size() == 1 && list[0].series == "Dune Chronicles" && list[0].seriesIndex == 1);
+    CHECK(s->setLibraryDetails(*id, "Dune Messiah", "F. Herbert", "Dune Chronicles", 2));
+    list = s->libraryEntries();
+    CHECK(list[0].title == "Dune Messiah" && list[0].author == "F. Herbert" && list[0].seriesIndex == 2);
+    CHECK(s->setLibraryDetails(*id, "Dune Messiah", "F. Herbert", "", 7));  // no series: the index is dropped
+    list = s->libraryEntries();
+    CHECK(list[0].series.empty() && list[0].seriesIndex == 0);
+    CHECK(!s->setLibraryDetails(9999, "x", "y", "", 0));
+    // An older row (series never read) is filled in once, by the copy's path; a row that was read or edited is not.
+    std::string old = "2222222222222222";
+    {
+      sqlite3* raw = nullptr;
+      CHECK(sqlite3_open(db.string().c_str(), &raw) == SQLITE_OK);
+      CHECK(sqlite3_exec(raw, "INSERT INTO library(hash, title, author, added) VALUES('2222222222222222','Old','Au',1)",
+                         nullptr, nullptr, nullptr) == SQLITE_OK);
+      sqlite3_close(raw);
+    }
+    CHECK(!s->fillLibrarySeries(s->bookFilePath("1111111111111111"), "Other", 3));  // already settled
+    CHECK(s->fillLibrarySeries(s->bookFilePath(old), "Foundation", 2));
+    CHECK(!s->fillLibrarySeries(s->bookFilePath(old), "Changed", 9));               // only once
+    CHECK(!s->fillLibrarySeries("/elsewhere/" + old + ".epub", "X", 1));            // not a library copy
+    bool seen = false;
+    for (auto& e : s->libraryEntries())
+      if (e.hash == old) seen = e.series == "Foundation" && e.seriesIndex == 2;
+    CHECK(seen);
+  }
+
   fs::remove_all(dir);
   std::puts("store ok");
   return 0;
