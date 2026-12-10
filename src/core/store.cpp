@@ -12,7 +12,7 @@
 namespace er {
 namespace {
 
-constexpr int kSchemaVersion = 6;
+constexpr int kSchemaVersion = 7;
 
 struct Stmt {
   Stmt(sqlite3* db, const char* sql) { ok = sqlite3_prepare_v2(db, sql, -1, &s, nullptr) == SQLITE_OK; }
@@ -202,6 +202,20 @@ std::unique_ptr<Store> Store::open(const std::string& path) {
             " book TEXT PRIMARY KEY,"
             " finished INTEGER NOT NULL);"
             "PRAGMA user_version=6;"
+            "COMMIT;")) {
+      impl->exec("ROLLBACK");
+      return nullptr;
+    }
+  }
+  if (version < 7) {
+    // Series for the library grid. series_checked is 0 until the series was read from the book or edited, so an
+    // older row can be filled in the first time its book is opened.
+    if (!impl->exec(
+            "BEGIN;"
+            "ALTER TABLE library ADD COLUMN series TEXT NOT NULL DEFAULT '';"
+            "ALTER TABLE library ADD COLUMN series_index REAL NOT NULL DEFAULT 0;"
+            "ALTER TABLE library ADD COLUMN series_checked INTEGER NOT NULL DEFAULT 0;"
+            "PRAGMA user_version=7;"
             "COMMIT;")) {
       impl->exec("ROLLBACK");
       return nullptr;
@@ -415,7 +429,7 @@ std::vector<LibraryEntry> Store::libraryEntries() {
   std::vector<LibraryEntry> out;
   // Reading state is keyed by the copy's path; recent reading sorts first, never-opened books by date added.
   Stmt q(impl_->db,
-         "SELECT l.id, l.hash, l.title, l.author, l.added, b.progress"
+         "SELECT l.id, l.hash, l.title, l.author, l.added, b.progress, l.series, l.series_index"
          " FROM library l LEFT JOIN books b ON b.path = ?1 || l.hash || '.epub'"
          " ORDER BY COALESCE(b.last_opened, l.added) DESC, l.id DESC");
   if (!q.ok) return out;
@@ -429,6 +443,8 @@ std::vector<LibraryEntry> Store::libraryEntries() {
     e.added = sqlite3_column_int64(q.s, 4);
     e.started = sqlite3_column_type(q.s, 5) != SQLITE_NULL;
     e.progress = e.started ? sqlite3_column_double(q.s, 5) : 0;
+    e.series = colText(q.s, 6);
+    e.seriesIndex = sqlite3_column_double(q.s, 7);
     e.path = bookFilePath(e.hash);
     e.coverPath = coverFilePath(e.hash);
     out.push_back(std::move(e));
@@ -442,15 +458,45 @@ std::optional<LibraryEntry> Store::libraryEntryByHash(const std::string& hash) {
   return std::nullopt;
 }
 
-std::optional<int64_t> Store::addLibraryEntry(const std::string& hash, const std::string& title, const std::string& author) {
-  Stmt q(impl_->db, "INSERT INTO library(hash, title, author, added) VALUES(?1, ?2, ?3, ?4)");
+std::optional<int64_t> Store::addLibraryEntry(const std::string& hash, const std::string& title, const std::string& author,
+                                              const std::string& series, double seriesIndex) {
+  Stmt q(impl_->db,
+         "INSERT INTO library(hash, title, author, added, series, series_index, series_checked) VALUES(?1, ?2, ?3, ?4, ?5, ?6, 1)");
   if (!q.ok) return std::nullopt;
   q.text(1, hash);
   q.text(2, title);
   q.text(3, author);
   sqlite3_bind_int64(q.s, 4, static_cast<sqlite3_int64>(std::time(nullptr)));
+  q.text(5, series);
+  sqlite3_bind_double(q.s, 6, series.empty() ? 0 : seriesIndex);
   if (sqlite3_step(q.s) != SQLITE_DONE) return std::nullopt;  // includes a duplicate hash
   return sqlite3_last_insert_rowid(impl_->db);
+}
+
+bool Store::setLibraryDetails(int64_t id, const std::string& title, const std::string& author, const std::string& series,
+                              double seriesIndex) {
+  Stmt q(impl_->db,
+         "UPDATE library SET title=?1, author=?2, series=?3, series_index=?4, series_checked=1 WHERE id=?5");
+  if (!q.ok) return false;
+  q.text(1, title);
+  q.text(2, author);
+  q.text(3, series);
+  sqlite3_bind_double(q.s, 4, series.empty() ? 0 : seriesIndex);
+  sqlite3_bind_int64(q.s, 5, id);
+  return sqlite3_step(q.s) == SQLITE_DONE && sqlite3_changes(impl_->db) == 1;
+}
+
+bool Store::fillLibrarySeries(const std::string& bookPath, const std::string& series, double seriesIndex) {
+  // The copy's file name is <hash>.epub; match on that and on the directory, as the reading state does.
+  Stmt q(impl_->db,
+         "UPDATE library SET series=?1, series_index=?2, series_checked=1"
+         " WHERE series_checked=0 AND ?3 = ?4 || hash || '.epub'");
+  if (!q.ok) return false;
+  q.text(1, series);
+  sqlite3_bind_double(q.s, 2, series.empty() ? 0 : seriesIndex);
+  q.text(3, bookPath);
+  q.text(4, booksDir() + "/");
+  return sqlite3_step(q.s) == SQLITE_DONE && sqlite3_changes(impl_->db) == 1;
 }
 
 bool Store::removeLibraryEntry(int64_t id) {
