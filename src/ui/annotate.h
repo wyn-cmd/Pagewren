@@ -32,6 +32,10 @@ struct AnnotateActions {
 void annotate_popover_show(GtkWidget* parent, const GdkRectangle& rect, int currentColor, bool existing, bool hasNote,
                            AnnotateActions actions);
 
+// A footnote popover over `rect`: the note's text, with a button that goes to the note itself. The popover unparents
+// itself when closed.
+void annotate_note_popover_show(GtkWidget* parent, const GdkRectangle& rect, const std::string& text, std::function<void()> go);
+
 // The dictionary answer for `query`. `entries` empty means nothing was found; `dictionaryCount` is how many
 // dictionaries were searched (0: none installed, which shows where to put some). `userDir` is that folder.
 void annotate_define_dialog(GtkWidget* parent, const std::string& query, const std::vector<er::DictEntry>& entries,

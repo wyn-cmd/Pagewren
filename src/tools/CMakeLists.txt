@@ -29,6 +29,37 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/test-books/pride-prejudice.azw3")
   set_tests_properties(engine PROPERTIES ENVIRONMENT "XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/engine-cache")
 endif()
 
+# Links and series, on a small book built from fixtures/links-epub (a zip of the directory, mimetype first).
+add_executable(er-links-test links_test.cpp)
+target_link_libraries(er-links-test PRIVATE er_engine)
+target_compile_options(er-links-test PRIVATE -Wall -Wextra)
+add_test(NAME links.fixture
+         COMMAND ${CMAKE_COMMAND} -E tar cf ${CMAKE_CURRENT_BINARY_DIR}/links-fixture.epub --format=zip -- mimetype META-INF OEBPS
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/links-epub)
+add_test(NAME links COMMAND er-links-test ${CMAKE_CURRENT_BINARY_DIR}/links-fixture.epub)
+set_tests_properties(links.fixture PROPERTIES FIXTURES_SETUP links_epub)
+set_tests_properties(links PROPERTIES FIXTURES_REQUIRED links_epub)
+
+# Series from EPUB metadata: Calibre's (the links fixture), EPUB 3 belongs-to-collection with a decimal position, a
+# collection with no position, and a book with neither.
+add_executable(er-series-test series_test.cpp)
+target_link_libraries(er-series-test PRIVATE er_engine)
+target_compile_options(er-series-test PRIVATE -Wall -Wextra)
+foreach(fixture series3 collection plain)
+  add_test(NAME series.${fixture}.fixture
+           COMMAND ${CMAKE_COMMAND} -E tar cf ${CMAKE_CURRENT_BINARY_DIR}/${fixture}-fixture.epub --format=zip -- mimetype META-INF OEBPS
+           WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/${fixture}-epub)
+  set_tests_properties(series.${fixture}.fixture PROPERTIES FIXTURES_SETUP series_${fixture})
+endforeach()
+add_test(NAME series.calibre COMMAND er-series-test ${CMAKE_CURRENT_BINARY_DIR}/links-fixture.epub "Fixture Saga" 3)
+set_tests_properties(series.calibre PROPERTIES FIXTURES_REQUIRED links_epub)
+add_test(NAME series.epub3 COMMAND er-series-test ${CMAKE_CURRENT_BINARY_DIR}/series3-fixture.epub "The Wayfarer Cycle" 1.5)
+set_tests_properties(series.epub3 PROPERTIES FIXTURES_REQUIRED series_series3)
+add_test(NAME series.collection COMMAND er-series-test ${CMAKE_CURRENT_BINARY_DIR}/collection-fixture.epub "Loose Collection" 0)
+set_tests_properties(series.collection PROPERTIES FIXTURES_REQUIRED series_collection)
+add_test(NAME series.none COMMAND er-series-test ${CMAKE_CURRENT_BINARY_DIR}/plain-fixture.epub "" 0)
+set_tests_properties(series.none PROPERTIES FIXTURES_REQUIRED series_plain)
+
 add_executable(er-define define.cpp)
 target_link_libraries(er-define PRIVATE er_core)
 target_compile_options(er-define PRIVATE -Wall -Wextra)

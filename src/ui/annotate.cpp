@@ -117,6 +117,51 @@ void annotate_popover_show(GtkWidget* parent, const GdkRectangle& rect, int curr
   gtk_popover_popup(GTK_POPOVER(pop));
 }
 
+void annotate_note_popover_show(GtkWidget* parent, const GdkRectangle& rect, const std::string& text, std::function<void()> go) {
+  GtkWidget* pop = gtk_popover_new();
+  gtk_widget_set_parent(pop, parent);
+  gtk_popover_set_pointing_to(GTK_POPOVER(pop), &rect);
+  gtk_popover_set_position(GTK_POPOVER(pop), GTK_POS_BOTTOM);
+  gtk_popover_set_autohide(GTK_POPOVER(pop), TRUE);
+
+  GtkWidget* col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+  gtk_widget_set_margin_top(col, 10);
+  gtk_widget_set_margin_bottom(col, 8);
+  gtk_widget_set_margin_start(col, 12);
+  gtk_widget_set_margin_end(col, 12);
+  GtkWidget* label = gtk_label_new(text.c_str());
+  gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+  gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+  gtk_label_set_xalign(GTK_LABEL(label), 0);
+  gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+  gtk_label_set_max_width_chars(GTK_LABEL(label), 48);
+  GtkWidget* scroll = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), label);
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+  gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 260);
+  gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), 300);
+  gtk_box_append(GTK_BOX(col), scroll);
+  GtkWidget* goButton = gtk_button_new_with_label("Go to note");
+  gtk_widget_add_css_class(goButton, "flat");
+  gtk_widget_set_halign(goButton, GTK_ALIGN_END);
+  g_object_set_data_full(G_OBJECT(goButton), "fn", new std::function<void()>(std::move(go)),
+                         [](gpointer p) { delete static_cast<std::function<void()>*>(p); });
+  g_signal_connect(goButton, "clicked", G_CALLBACK(+[](GtkButton* btn, gpointer) {
+    auto* f = static_cast<std::function<void()>*>(g_object_get_data(G_OBJECT(btn), "fn"));
+    popdownAnd(GTK_WIDGET(btn), f ? *f : std::function<void()>());
+  }), nullptr);
+  gtk_box_append(GTK_BOX(col), goButton);
+  gtk_popover_set_child(GTK_POPOVER(pop), col);
+  g_signal_connect(pop, "closed", G_CALLBACK(+[](GtkPopover* p, gpointer) {
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, +[](gpointer w) -> gboolean {
+      gtk_widget_unparent(GTK_WIDGET(w));
+      return G_SOURCE_REMOVE;
+    }, g_object_ref(p), g_object_unref);
+  }), nullptr);
+  gtk_popover_popup(GTK_POPOVER(pop));
+}
+
 void annotate_define_dialog(GtkWidget* parent, const std::string& query, const std::vector<er::DictEntry>& entries,
                             size_t dictionaryCount, const std::string& userDir) {
   AdwDialog* d = adw_dialog_new();
