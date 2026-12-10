@@ -1,5 +1,5 @@
 Name:           pagewren
-Version:        0.8.1
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Lightweight e-book reader (EPUB, MOBI, AZW3) for Linux
 
@@ -96,6 +96,9 @@ fi
 %{_datadir}/pagewren/dictionaries/wordnet/
 
 %changelog
+* Thu Dec 10 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.9.0-1
+- 0.9.0 adds link and footnote navigation, Markdown export for highlights and notes, series metadata and editable details, and fullscreen reading
+
 * Sat Dec 05 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.8.1-1
 - Release 0.8.1: reading statistics, and per-book theme and text size
 

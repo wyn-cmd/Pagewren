@@ -9,6 +9,7 @@
 #include <cmath>
 #include <ctime>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -19,6 +20,7 @@
 #include "annotate.h"
 #include "engine.h"
 #include "dict.h"
+#include "export.h"
 #include "library.h"
 #include "pageview.h"
 #include "prefs.h"
@@ -125,6 +127,12 @@ struct Reader : std::enable_shared_from_this<Reader> {
   std::string editAnchor;                // the end that stays put while one handle is dragged
   int editHandle = 0;                    // -1: dragging the start, +1: the end, 0: no drag
   GtkWidget *hlStack = nullptr, *hlList = nullptr;
+  GtkWidget *exportCopy = nullptr, *exportSave = nullptr;  // under the notes list
+  guint copiedTimer = 0;                                    // puts the Copy label back
+  // ---- links ----
+  std::vector<std::string> linkBack;  // where each followed link was taken from, newest last (Alt+Left goes back)
+  GtkWidget* backButton = nullptr;
+  GtkWidget* fullscreenButton = nullptr;
   std::vector<er::Bookmark> marks;
   std::vector<int> marksPage;  // page of each bookmark in the current layout (-1: not found)
   std::set<int> markPages;
@@ -784,11 +792,95 @@ struct Reader : std::enable_shared_from_this<Reader> {
     }
   }
 
+  void toggleFullscreen() {
+    if (gtk_window_is_fullscreen(GTK_WINDOW(window))) gtk_window_unfullscreen(GTK_WINDOW(window));
+    else gtk_window_fullscreen(GTK_WINDOW(window));
+  }
+
   // Ctrl+J: shows the controls (the box hangs from the header) and opens the jump box.
   void openJump() {
     showControls();
     gtk_menu_button_popup(GTK_MENU_BUTTON(pageButton));
   }
+
+  // ---- links and footnotes ----
+  void updateBackButton() { if (backButton) gtk_widget_set_visible(backButton, !linkBack.empty()); }
+
+  // Goes to an internal link's destination and remembers where it was taken from.
+  void gotoLink(const std::string& position) {
+    if (!ready()) return;
+    std::string here = engine.position();
+    if (!engine.goToPosition(position)) return;
+    if (!here.empty() && (linkBack.empty() || linkBack.back() != here)) linkBack.push_back(here);
+    if (linkBack.size() > 50) linkBack.erase(linkBack.begin());
+    updateBackButton();
+    afterMove();
+    showControls();  // so the Back button is in view
+  }
+
+  void linkGoBack() {
+    if (!ready() || linkBack.empty()) return;
+    std::string target = linkBack.back();
+    linkBack.pop_back();
+    updateBackButton();
+    if (engine.goToPosition(target)) afterMove();
+  }
+
+  // Only web and mail links leave the book, and only after the reader has seen the address.
+  void openExternal(const std::string& url);
+
+  // A click on a link. A footnote reference shows its note over the page; any other internal link jumps; an external
+  // link asks first. True if the point was on a link.
+  bool followLink(double x, double y) {
+    int px, py;
+    toPagePx(x, y, px, py);
+    er::LinkTarget t;
+    if (!engine.linkAt(px, py, t)) return false;
+    if (t.external) {
+      openExternal(t.url);
+    } else if (!t.note.empty()) {
+      std::shared_ptr<Reader> self = shared_from_this();
+      std::string position = t.position;
+      annotate_note_popover_show(area, widgetRect(t.rect), t.note, [self, position]() {
+        if (!self->closed) self->gotoLink(position);
+      });
+    } else {
+      gotoLink(t.position);
+    }
+    return true;
+  }
+
+  // ---- export of highlights and notes ----
+  std::string bookTitle() {
+    std::string t = engine.title();
+    return t.empty() ? std::filesystem::path(path).stem().string() : t;
+  }
+
+  // Markdown for every highlight, in book order.
+  std::string notesMarkdown() {
+    std::vector<size_t> order(hls.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return hlFirst[a] < hlFirst[b]; });
+    std::vector<er::ExportItem> items;
+    for (size_t i : order) items.push_back({hls[i].chapter, hls[i].text, hls[i].note});
+    return er::highlightsMarkdown(bookTitle(), engine.author(), items);
+  }
+
+  void exportToClipboard() {
+    if (!ready() || hls.empty()) return;
+    copyText(notesMarkdown());
+    gtk_button_set_label(GTK_BUTTON(exportCopy), "Copied");
+    if (copiedTimer) g_source_remove(copiedTimer);
+    copiedTimer = g_timeout_add_seconds(2, copiedCb, this);
+  }
+  static gboolean copiedCb(gpointer data) {
+    Reader* r = static_cast<Reader*>(data);
+    r->copiedTimer = 0;
+    if (!r->closed) gtk_button_set_label(GTK_BUTTON(r->exportCopy), "Copy all");
+    return G_SOURCE_REMOVE;
+  }
+
+  void exportToFile();
 
   // ---- layout on a worker thread ----
   void setBusyUi(bool on, const char* text) {
@@ -878,6 +970,8 @@ void jobDone(GObject*, GAsyncResult*, gpointer data) {
     }
     r->opened = true;
     r->lastChange = std::chrono::steady_clock::now();
+    // A library book imported before series were read gets its series from the book the first time it is opened.
+    if (r->store) r->store->fillLibrarySeries(r->key, r->engine.series(), r->engine.seriesIndex());
     std::string t = r->engine.title();
     if (t.empty()) t = std::filesystem::path(r->path).stem().string();
     adw_window_title_set_title(r->title, t.c_str());
@@ -1126,6 +1220,70 @@ void Reader::rebuildNotes() {
     gtk_list_box_append(GTK_LIST_BOX(hlList), row);
   }
   gtk_stack_set_visible_child_name(GTK_STACK(hlStack), hls.empty() ? "empty" : "list");
+  if (exportCopy) gtk_widget_set_sensitive(exportCopy, !hls.empty());
+  if (exportSave) gtk_widget_set_sensitive(exportSave, !hls.empty());
+}
+
+struct ExternalData {
+  std::shared_ptr<Reader> r;
+  std::string url;
+};
+
+void Reader::openExternal(const std::string& url) {
+  // Anything but web and mail links (file:, javascript:, a custom scheme) is ignored.
+  auto starts = [&](const char* p) { return g_ascii_strncasecmp(url.c_str(), p, std::strlen(p)) == 0; };
+  if (!starts("http://") && !starts("https://") && !starts("mailto:")) return;
+  AdwDialog* d = adw_alert_dialog_new("Open this link?", url.c_str());
+  adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "Cancel", "open", "Open", nullptr);
+  adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(d), "cancel");
+  adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
+  auto* data = new ExternalData{shared_from_this(), url};
+  g_signal_connect_data(d, "response", G_CALLBACK(+[](AdwAlertDialog*, const char* response, gpointer p) {
+    auto* e = static_cast<ExternalData*>(p);
+    if (e->r->closed || std::string(response) != "open") return;
+    GtkUriLauncher* l = gtk_uri_launcher_new(e->url.c_str());
+    gtk_uri_launcher_launch(l, GTK_WINDOW(e->r->window), nullptr, +[](GObject* src, GAsyncResult* res, gpointer) {
+      gtk_uri_launcher_launch_finish(GTK_URI_LAUNCHER(src), res, nullptr);  // nothing to report: the browser opens or not
+      g_object_unref(src);
+    }, nullptr);
+  }), data, [](gpointer p, GClosure*) { delete static_cast<ExternalData*>(p); }, G_CONNECT_DEFAULT);
+  adw_dialog_present(d, window);
+}
+
+struct SaveData {
+  std::shared_ptr<Reader> r;
+  std::string text;
+};
+
+void Reader::exportToFile() {
+  if (!ready() || hls.empty()) return;
+  GtkFileDialog* dlg = gtk_file_dialog_new();
+  gtk_file_dialog_set_title(dlg, "Save Highlights");
+  gtk_file_dialog_set_initial_name(dlg, er::highlightsFileName(bookTitle()).c_str());
+  GtkFileFilter* filter = gtk_file_filter_new();
+  gtk_file_filter_set_name(filter, "Markdown (*.md)");
+  gtk_file_filter_add_pattern(filter, "*.md");
+  GListStore* filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+  g_list_store_append(filters, filter);
+  gtk_file_dialog_set_filters(dlg, G_LIST_MODEL(filters));
+  g_object_unref(filter);
+  g_object_unref(filters);
+  gtk_file_dialog_save(dlg, GTK_WINDOW(window), nullptr, +[](GObject* src, GAsyncResult* res, gpointer p) {
+    auto* s = static_cast<SaveData*>(p);
+    GFile* f = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, nullptr);  // null: cancelled
+    if (f && !s->r->closed) {
+      GError* err = nullptr;
+      if (!g_file_replace_contents(f, s->text.data(), s->text.size(), nullptr, FALSE, G_FILE_CREATE_NONE, nullptr, nullptr, &err)) {
+        AdwDialog* d = adw_alert_dialog_new("Could not save the file", err ? err->message : "");
+        adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "ok", "OK", nullptr);
+        adw_dialog_present(d, s->r->window);
+        g_clear_error(&err);
+      }
+    }
+    if (f) g_object_unref(f);
+    delete s;
+  }, new SaveData{shared_from_this(), notesMarkdown()});
+  g_object_unref(dlg);
 }
 
 void sidebarToggled(GObject*, GParamSpec*, gpointer data) {
@@ -1176,6 +1334,10 @@ gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, g
   bool ctrl = mods & GDK_CONTROL_MASK;
   if (ctrl && key == GDK_KEY_comma) {
     preferences_show(r->window, r->store);
+    return TRUE;
+  }
+  if (key == GDK_KEY_F11) {
+    r->toggleFullscreen();
     return TRUE;
   }
   if (ctrl && (key == GDK_KEY_t || key == GDK_KEY_T)) {
@@ -1233,6 +1395,10 @@ gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, g
     r->toggleControls();
     return TRUE;
   }
+  if ((mods & GDK_ALT_MASK) && key == GDK_KEY_Left) {  // back from a followed link
+    r->linkGoBack();
+    return TRUE;
+  }
   if (!r->ready()) return FALSE;
   if (ctrl) {
     switch (key) {
@@ -1260,6 +1426,7 @@ void clickCb(GtkGestureClick*, int, double x, double y, gpointer data) {
     r->clearPending();
     return;
   }
+  if (r->ready() && r->followLink(x, y)) return;  // a link takes the click wherever on the page it is
   double w = gtk_widget_get_width(r->area);
   if (x < w / 3) r->turn(-1);
   else if (x > 2 * w / 3) r->turn(+1);
@@ -1412,6 +1579,7 @@ void windowDestroyed(GtkWidget*, gpointer data) {
   if (r->resizeTimer) { g_source_remove(r->resizeTimer); r->resizeTimer = 0; }
   if (r->spinnerTimer) { g_source_remove(r->spinnerTimer); r->spinnerTimer = 0; }
   if (r->hideTimer) { g_source_remove(r->hideTimer); r->hideTimer = 0; }
+  if (r->copiedTimer) { g_source_remove(r->copiedTimer); r->copiedTimer = 0; }
 }
 
 GtkWidget* centeredStatus(const char* icon, const char* title, const char* desc, bool spinner) {
@@ -1494,6 +1662,11 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
     if (!k->updatingBm) k->toggleBookmark();
   }), r.get());
   adw_header_bar_pack_start(ADW_HEADER_BAR(header), r->bmButton);
+  r->backButton = gtk_button_new_from_icon_name("go-previous-symbolic");
+  gtk_widget_set_tooltip_text(r->backButton, "Back to where you followed a link from (Alt+Left)");
+  gtk_widget_set_visible(r->backButton, FALSE);
+  g_signal_connect_swapped(r->backButton, "clicked", G_CALLBACK(+[](gpointer d) { static_cast<Reader*>(d)->linkGoBack(); }), r.get());
+  adw_header_bar_pack_start(ADW_HEADER_BAR(header), r->backButton);
   r->title = ADW_WINDOW_TITLE(adw_window_title_new("Pagewren", ""));
   adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), GTK_WIDGET(r->title));
   // The page indicator is a button: it opens the jump box (Ctrl+J) for a page number or a percentage.
@@ -1570,6 +1743,16 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
     preferences_show(k->window, k->store);
   }), r.get());
   adw_header_bar_pack_end(ADW_HEADER_BAR(header), prefsButton);
+  r->fullscreenButton = gtk_button_new_from_icon_name("view-fullscreen-symbolic");
+  gtk_widget_set_tooltip_text(r->fullscreenButton, "Fullscreen (F11)");
+  g_signal_connect_swapped(r->fullscreenButton, "clicked", G_CALLBACK(+[](gpointer d) { static_cast<Reader*>(d)->toggleFullscreen(); }), r.get());
+  g_signal_connect(r->window, "notify::fullscreened", G_CALLBACK(+[](GObject* w, GParamSpec*, gpointer d) {
+    Reader* k = static_cast<Reader*>(d);
+    bool full = gtk_window_is_fullscreen(GTK_WINDOW(w));
+    gtk_button_set_icon_name(GTK_BUTTON(k->fullscreenButton), full ? "view-restore-symbolic" : "view-fullscreen-symbolic");
+    gtk_widget_set_tooltip_text(k->fullscreenButton, full ? "Leave fullscreen (F11)" : "Fullscreen (F11)");
+  }), r.get());
+  adw_header_bar_pack_end(ADW_HEADER_BAR(header), r->fullscreenButton);
   // The header floats over the page and hides while reading. The page keeps its size either way
   // (a resize would mean re-laying out the whole book).
   GtkEventController* headerMotion = gtk_event_controller_motion_new();
@@ -1697,7 +1880,28 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   AdwViewStack* tabs = ADW_VIEW_STACK(adw_view_stack_new());
   adw_view_stack_add_titled_with_icon(tabs, tocScroller, "contents", "Contents", "view-list-symbolic");
   adw_view_stack_add_titled_with_icon(tabs, r->bmStack, "bookmarks", "Bookmarks", "user-bookmarks-symbolic");
-  adw_view_stack_add_titled_with_icon(tabs, r->hlStack, "notes", "Notes", "document-edit-symbolic");
+  // The notes list, with its export buttons underneath.
+  r->exportCopy = gtk_button_new_with_label("Copy all");
+  gtk_widget_set_tooltip_text(r->exportCopy, "Copy every highlight and note as Markdown");
+  r->exportSave = gtk_button_new_with_label("Save as…");
+  gtk_widget_set_tooltip_text(r->exportSave, "Save every highlight and note as a Markdown file");
+  gtk_widget_set_sensitive(r->exportCopy, FALSE);
+  gtk_widget_set_sensitive(r->exportSave, FALSE);
+  g_signal_connect_swapped(r->exportCopy, "clicked", G_CALLBACK(+[](gpointer d) { static_cast<Reader*>(d)->exportToClipboard(); }), r.get());
+  g_signal_connect_swapped(r->exportSave, "clicked", G_CALLBACK(+[](gpointer d) { static_cast<Reader*>(d)->exportToFile(); }), r.get());
+  GtkWidget* exportRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_box_set_homogeneous(GTK_BOX(exportRow), TRUE);
+  gtk_widget_set_margin_start(exportRow, 8);
+  gtk_widget_set_margin_end(exportRow, 8);
+  gtk_widget_set_margin_top(exportRow, 6);
+  gtk_widget_set_margin_bottom(exportRow, 8);
+  gtk_box_append(GTK_BOX(exportRow), r->exportCopy);
+  gtk_box_append(GTK_BOX(exportRow), r->exportSave);
+  GtkWidget* notesPage = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_vexpand(r->hlStack, TRUE);
+  gtk_box_append(GTK_BOX(notesPage), r->hlStack);
+  gtk_box_append(GTK_BOX(notesPage), exportRow);
+  adw_view_stack_add_titled_with_icon(tabs, notesPage, "notes", "Notes", "document-edit-symbolic");
   r->sideStack = GTK_WIDGET(tabs);
   GtkWidget* switcher = adw_view_switcher_new();
   adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(switcher), tabs);

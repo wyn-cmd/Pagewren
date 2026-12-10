@@ -355,3 +355,21 @@ Limit: the new drop-downs and the jump box were compiled; all five `ctest` tests
 - Version bumped to 0.8.0 across CMake, packaging, AppStream and README.
 
 Limit: the switch and the row were compiled; all five `ctest` tests pass. They have not been viewed in the real window.
+
+## 31. Release 0.9.0: links, highlight export, series and fullscreen (2026-12-10)
+
+- Links: a click on a link in the text is handled before the page-turn zones. `Engine::linkAt` reads the `<a>` under a point. crengine rewrites links between a book's files to `#<file>_ <id>`, so every internal link is an id lookup; a relative link it could not place is ignored. A link whose text is a short marker (no two letters in a row: "1", "[2]", "*") and whose destination holds at most 1500 characters shows that text in a popover over the page, with a "Go to note" button. Any other internal link jumps. A jump pushes the old position on a stack of 50; a Back button in the header (shown while the stack is not empty) and Alt+Left pop it. External links open only for http, https and mailto, and only after a confirmation dialog that shows the address.
+- Export: the Notes tab has "Copy all" and "Save as…". Both write Markdown from `src/core/export.*`: the title, the author and the counts, then each highlight as a block quote under its chapter heading, with its note after it. Items are in book order. The file name is made from the title.
+- Series and details: schema version 7 adds `series`, `series_index` and `series_checked` to `library`. Import reads the series through crengine: Calibre's `calibre:series` and `calibre:series_index`, or, when those are absent in an EPUB 3 book, `belongs-to-collection` and its `group-position`. The number is read as a decimal, so "1.5" is kept (crengine's own accessor truncates it to an int). A book imported earlier has `series_checked = 0` and takes its series from the book the first time it is opened in a reader (`fillLibrarySeries`). The library card shows "Series #n", search matches the series, and there is a "Series" sort (series name, then number, books with none last). "Edit Details…" in the card menu changes title, author, series and number in the library only; the book file is not touched, and the reader still shows the book's own title.
+- Fullscreen: F11 or a header button.
+- Tests: `ctest` has three new checks. `er-export-test` covers the Markdown and file names. `store` covers the series columns, editing and the one-time fill. `links` (`er-links-test`) runs on a book built from `src/tools/fixtures/links-epub` and checks a footnote link, two jump links, an external link and an unresolvable link. `series.*` (`er-series-test`) checks the series name and number, through both the engine and `readInfo`, for a Calibre book, an EPUB 3 collection with a decimal position, a collection with no position, and a book with none. All fifteen `ctest` entries pass.
+
+Limits:
+
+- Not viewed in the real window: the footnote popover, the Back button, the confirmation dialog, the export buttons and file dialog, the details dialog and the series label. The app starts and opens the fixture book without errors, but no click was made.
+- There is no pointer cursor over a link, because a hit test on every pointer move would wake the engine while reading. A link is found only on a click.
+- Back returns to the top of the page the link was on, not to the exact line.
+- A link whose destination is a note longer than 1500 characters, or whose text is a word, jumps instead of showing a popover. A noteref with a long label is therefore not recognised.
+- A highlight spanning a wide-image spread, and links on one, are not handled (selection is already off there).
+- Edited details are lost if the book is removed and added again. A collection of type "set" is shown as a series, because crengine does not tell them apart, and only the first `belongs-to-collection` is used.
+- The fullscreen change re-flows the book (the page size changes).

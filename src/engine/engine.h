@@ -49,9 +49,23 @@ struct TextRange {
   std::string start, end, text;
 };
 
+// A link under a point on the page. An internal link has a position (pass it to goToPosition); an external one
+// has a URL. note holds the text at the destination of an internal link that looks like a footnote reference
+// (a short marker such as "1", "[2]" or "*" pointing at a short passage), so the UI can show it without leaving the page.
+struct LinkTarget {
+  bool external = false;
+  std::string url;       // external links
+  std::string position;  // internal links
+  std::string text;      // the link's own text
+  std::string note;      // footnote text; empty when the link is not a note reference
+  Rect rect;             // where the link is on the page (page-image pixels)
+};
+
 // Title, author and cover thumbnail of a book, read without laying the book out.
 struct BookInfo {
   std::string title, author;
+  std::string series;       // empty if the book names none
+  double seriesIndex = 0;   // position in the series; 0 if unknown
   bool hasCover = false;
   PageImage cover;  // fitted inside the requested box, aspect ratio kept
 };
@@ -113,8 +127,14 @@ class Engine {
   // order they fall. False if the point is not over text or `fixed` is not a valid position for this book.
   bool rangeToPoint(const std::string& fixed, int x, int y, TextRange& out);
 
+  // The link under a point on the visible page or spread (page-image pixels, as rendered). False if there is none,
+  // or an internal link whose destination is not in the book.
+  bool linkAt(int x, int y, LinkTarget& out);
+
   std::string title() const;
   std::string author() const;
+  std::string series() const;   // empty if the book names none
+  double seriesIndex() const;   // 0 if unknown
 
   // Reads metadata and a cover thumbnail (at most thumbW x thumbH pixels) from an EPUB. Returns false
   // if the file cannot be opened as a book. Parses the whole book but skips layout, so it is much
