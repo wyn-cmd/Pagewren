@@ -298,21 +298,24 @@ bool Store::removeBookIntSetting(const std::string& bookPath, const std::string&
   return sqlite3_step(q.s) == SQLITE_DONE;
 }
 
+namespace {
+std::string colText(sqlite3_stmt* s, int i) {
+  const unsigned char* p = sqlite3_column_text(s, i);
+  return p ? reinterpret_cast<const char*>(p) : "";
+}
+}  // namespace
+
 std::vector<Bookmark> Store::bookmarks(const std::string& bookPath) {
   std::vector<Bookmark> out;
   Stmt q(impl_->db, "SELECT id, position, chapter, snippet, created FROM bookmarks WHERE book=?1 ORDER BY created, id");
   if (!q.ok) return out;
   q.text(1, bookPath);
-  auto col = [&](int i) {
-    const unsigned char* p = sqlite3_column_text(q.s, i);
-    return std::string(p ? reinterpret_cast<const char*>(p) : "");
-  };
   while (sqlite3_step(q.s) == SQLITE_ROW) {
     Bookmark b;
     b.id = sqlite3_column_int64(q.s, 0);
-    b.position = col(1);
-    b.chapter = col(2);
-    b.snippet = col(3);
+    b.position = colText(q.s, 1);
+    b.chapter = colText(q.s, 2);
+    b.snippet = colText(q.s, 3);
     b.created = sqlite3_column_int64(q.s, 4);
     out.push_back(std::move(b));
   }
@@ -337,18 +340,14 @@ std::vector<Highlight> Store::highlights(const std::string& bookPath) {
   Stmt q(impl_->db, "SELECT id, start, end, text, note, chapter, color, created FROM highlights WHERE book=?1 ORDER BY created, id");
   if (!q.ok) return out;
   q.text(1, bookPath);
-  auto col = [&](int i) {
-    const unsigned char* p = sqlite3_column_text(q.s, i);
-    return std::string(p ? reinterpret_cast<const char*>(p) : "");
-  };
   while (sqlite3_step(q.s) == SQLITE_ROW) {
     Highlight h;
     h.id = sqlite3_column_int64(q.s, 0);
-    h.start = col(1);
-    h.end = col(2);
-    h.text = col(3);
-    h.note = col(4);
-    h.chapter = col(5);
+    h.start = colText(q.s, 1);
+    h.end = colText(q.s, 2);
+    h.text = colText(q.s, 3);
+    h.note = colText(q.s, 4);
+    h.chapter = colText(q.s, 5);
     h.color = sqlite3_column_int(q.s, 6);
     h.created = sqlite3_column_int64(q.s, 7);
     out.push_back(std::move(h));
@@ -418,13 +417,6 @@ std::string Store::coversDir() const { return impl_->dataDir + "/covers"; }
 std::string Store::bookFilePath(const std::string& hash) const { return booksDir() + "/" + hash + ".epub"; }
 std::string Store::coverFilePath(const std::string& hash) const { return coversDir() + "/" + hash + ".png"; }
 
-namespace {
-std::string colText(sqlite3_stmt* s, int i) {
-  const unsigned char* p = sqlite3_column_text(s, i);
-  return p ? reinterpret_cast<const char*>(p) : "";
-}
-}  // namespace
-
 std::vector<LibraryEntry> Store::libraryEntries() {
   std::vector<LibraryEntry> out;
   // Reading state is keyed by the copy's path; recent reading sorts first, never-opened books by date added.
@@ -453,9 +445,27 @@ std::vector<LibraryEntry> Store::libraryEntries() {
 }
 
 std::optional<LibraryEntry> Store::libraryEntryByHash(const std::string& hash) {
-  for (auto& e : libraryEntries())
-    if (e.hash == hash) return e;
-  return std::nullopt;
+  Stmt q(impl_->db,
+         "SELECT l.id, l.hash, l.title, l.author, l.added, b.progress, l.series, l.series_index"
+         " FROM library l LEFT JOIN books b ON b.path = ?1 || l.hash || '.epub'"
+         " WHERE l.hash=?2 LIMIT 1");
+  if (!q.ok) return std::nullopt;
+  q.text(1, booksDir() + "/");
+  q.text(2, hash);
+  if (sqlite3_step(q.s) != SQLITE_ROW) return std::nullopt;
+  LibraryEntry e;
+  e.id = sqlite3_column_int64(q.s, 0);
+  e.hash = colText(q.s, 1);
+  e.title = colText(q.s, 2);
+  e.author = colText(q.s, 3);
+  e.added = sqlite3_column_int64(q.s, 4);
+  e.started = sqlite3_column_type(q.s, 5) != SQLITE_NULL;
+  e.progress = e.started ? sqlite3_column_double(q.s, 5) : 0;
+  e.series = colText(q.s, 6);
+  e.seriesIndex = sqlite3_column_double(q.s, 7);
+  e.path = bookFilePath(e.hash);
+  e.coverPath = coverFilePath(e.hash);
+  return e;
 }
 
 std::optional<int64_t> Store::addLibraryEntry(const std::string& hash, const std::string& title, const std::string& author,
@@ -526,27 +536,43 @@ bool Store::removeLibraryEntry(int64_t id) {
       "DELETE FROM reading_log WHERE book=?1",
       "DELETE FROM reading_finished WHERE book=?1",
   };
+  if (!impl_->exec("BEGIN IMMEDIATE")) return false;
   bool ok = true;
   for (const char* sql : perBook) {
     Stmt d(impl_->db, sql);
-    if (!d.ok) return false;
+    if (!d.ok) {
+      ok = false;
+      break;
+    }
     d.text(1, bookFilePath(hash));
-    ok = ok && sqlite3_step(d.s) == SQLITE_DONE;
+    if (sqlite3_step(d.s) != SQLITE_DONE) {
+      ok = false;
+      break;
+    }
   }
-  Stmt d2(impl_->db, "DELETE FROM library WHERE id=?1");
-  if (!d2.ok) return false;
-  sqlite3_bind_int64(d2.s, 1, id);
-  return ok && sqlite3_step(d2.s) == SQLITE_DONE;
+  if (ok) {
+    Stmt d2(impl_->db, "DELETE FROM library WHERE id=?1");
+    if (!d2.ok) {
+      ok = false;
+    } else {
+      sqlite3_bind_int64(d2.s, 1, id);
+      ok = sqlite3_step(d2.s) == SQLITE_DONE;
+    }
+  }
+  if (!ok || !impl_->exec("COMMIT")) {
+    impl_->exec("ROLLBACK");
+    return false;
+  }
+  return true;
 }
 
 
 std::string localDayString(int64_t when) {
   std::time_t tt = static_cast<std::time_t>(when);
   std::tm tmv{};
-  localtime_r(&tt, &tmv);
-  char buf[16];
-  std::strftime(buf, sizeof buf, "%Y-%m-%d", &tmv);
-  return buf;
+  char buf[16]{};
+  if (localtime_r(&tt, &tmv) && std::strftime(buf, sizeof buf, "%Y-%m-%d", &tmv) > 0) return buf;
+  return "";
 }
 
 namespace {
@@ -560,35 +586,42 @@ int localHour(int64_t when) {
 
 std::optional<int64_t> Store::recordReading(std::optional<int64_t> session, const std::string& bookPath, int64_t when,
                                             int seconds, int pages) {
+  if (seconds < 0 || pages < 0) return std::nullopt;
+  if (!impl_->exec("BEGIN IMMEDIATE")) return std::nullopt;
+  auto rollback = [&]() {
+    impl_->exec("ROLLBACK");
+    return std::optional<int64_t>{};
+  };
   if (!session) {
     Stmt q(impl_->db, "INSERT INTO reading_sessions(book, started, ended) VALUES(?1, ?2, ?2)");
-    if (!q.ok) return std::nullopt;
+    if (!q.ok) return rollback();
     q.text(1, bookPath);
     sqlite3_bind_int64(q.s, 2, when);
-    if (sqlite3_step(q.s) != SQLITE_DONE) return std::nullopt;
+    if (sqlite3_step(q.s) != SQLITE_DONE) return rollback();
     session = sqlite3_last_insert_rowid(impl_->db);
   }
   {
     Stmt q(impl_->db, "UPDATE reading_sessions SET ended=?2, seconds=seconds+?3, pages=pages+?4 WHERE id=?1");
-    if (!q.ok) return std::nullopt;
+    if (!q.ok) return rollback();
     sqlite3_bind_int64(q.s, 1, *session);
     sqlite3_bind_int64(q.s, 2, when);
     sqlite3_bind_int(q.s, 3, seconds);
     sqlite3_bind_int(q.s, 4, pages);
-    if (sqlite3_step(q.s) != SQLITE_DONE) return std::nullopt;
+    if (sqlite3_step(q.s) != SQLITE_DONE) return rollback();
   }
   {
     Stmt q(impl_->db,
            "INSERT INTO reading_log(day, hour, book, seconds, pages) VALUES(?1, ?2, ?3, ?4, ?5) "
            "ON CONFLICT(day, hour, book) DO UPDATE SET seconds=seconds+?4, pages=pages+?5");
-    if (!q.ok) return std::nullopt;
+    if (!q.ok) return rollback();
     q.text(1, localDayString(when));
     sqlite3_bind_int(q.s, 2, localHour(when));
     q.text(3, bookPath);
     sqlite3_bind_int(q.s, 4, seconds);
     sqlite3_bind_int(q.s, 5, pages);
-    if (sqlite3_step(q.s) != SQLITE_DONE) return std::nullopt;
+    if (sqlite3_step(q.s) != SQLITE_DONE) return rollback();
   }
+  if (!impl_->exec("COMMIT")) return rollback();
   return session;
 }
 

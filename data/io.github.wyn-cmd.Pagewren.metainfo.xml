@@ -51,6 +51,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.9.1" date="2026-12-11">
+      <description>
+        <p>0.9.1 fixes reopening the statistics dialog, locale-dependent decimal parsing for series numbers and page jumps, Escape leaving fullscreen, and several engine and storage edge cases.</p>
+      </description>
+    </release>
     <release version="0.9.0" date="2026-12-10">
       <description>
         <p>0.9.0 adds link and footnote navigation, Markdown export for highlights and notes, series metadata and editable book details in the library, and fullscreen reading.</p>

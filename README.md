@@ -63,4 +63,4 @@ For Debian, place `packaging/debian` at the source root as `debian/` and run
 
 Releases are tagged `vMAJOR.MINOR.PATCH`. Pushing the tag runs the RPM, DEB and
 AppImage workflows, which attach the built packages to that release (see
-[packaging/README.md](packaging/README.md)). Current release: **0.9.0**.
+[packaging/README.md](packaging/README.md)). Current release: **0.9.1**.

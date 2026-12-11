@@ -60,6 +60,19 @@ int main(int argc, char** argv) {
   er::LinkTarget none;
   e.goToPage(0);
   CHECK(!e.linkAt(2, 2, none));
+
+  // Blank margin points must not select text, and resize + re-open keep the engine usable.
+  er::TextRange sel;
+  if (!e.wordAt(890, 690, sel)) CHECK(!e.selectBetween(890, 690, 892, 692, sel));
+  CHECK(e.isOpen());
+  e.resize(500, 700);
+  er::PageImage img;
+  e.render(img);
+  CHECK(img.width == 500 && img.height == 700 && !img.pixels.empty());
+  CHECK(!e.pageSnippet(10000).empty());
+  CHECK(e.open(argv[1], 600, 800));
+  CHECK(e.isOpen());
+
   std::puts("links ok");
   return 0;
 }

@@ -250,6 +250,7 @@ std::string fileSha256(const std::string& path) {
   std::vector<char> buf(64 * 1024);
   while (in.read(buf.data(), static_cast<std::streamsize>(buf.size())) || in.gcount() > 0)
     s.add(reinterpret_cast<const uint8_t*>(buf.data()), static_cast<size_t>(in.gcount()));
+  if (in.bad()) return "";
   return s.finish();
 }
 

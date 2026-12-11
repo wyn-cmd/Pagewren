@@ -4,6 +4,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -127,8 +128,8 @@ Header readHeader(const Pdb& pdb, size_t base) {
     h.skel = be32(r0, 252);
   }
   uint32_t no = be32(r0, 84), nl = be32(r0, 88);
-  if (no < r0.size() && no + nl <= r0.size()) h.fullName = r0.substr(no, nl);
-  if (flags & 0x40) parseExth(r0, 16 + hlen, h.exth);
+  if (no < r0.size() && size_t(no) + nl <= r0.size()) h.fullName = r0.substr(no, nl);
+  if (flags & 0x40) parseExth(r0, size_t(16) + hlen, h.exth);
   return h;
 }
 
@@ -247,7 +248,8 @@ Index readIndex(const Pdb& pdb, size_t base, uint32_t idx) {
         break;  // zero padding at the end of the record
       }
       if (pos + len > r.size()) break;
-      out.cncx[uint32_t(c * 0x10000 + at)] = r.substr(pos, len);
+      if (size_t(c) * 0x10000 + at > UINT32_MAX) throw Fail("CNCX offset overflow");
+      out.cncx[uint32_t(size_t(c) * 0x10000 + at)] = r.substr(pos, len);
       pos += len;
     }
   }
@@ -414,7 +416,11 @@ struct Converter {
       std::string r = pdb.rec(h.base + h.fdst);
       if (r.compare(0, 4, "FDST") != 0) throw Fail("bad flow table");
       uint32_t off = be32(r, 4), n = be32(r, 8);
-      for (uint32_t i = 0; i < n; ++i) ranges.push_back({be32(r, off + 8 * i), be32(r, off + 8 * i + 4)});
+      if (off > r.size() || size_t(n) > (r.size() - off) / 8) throw Fail("bad flow table");
+      for (uint32_t i = 0; i < n; ++i) {
+        size_t entry = size_t(off) + size_t(i) * 8;
+        ranges.push_back({be32(r, entry), be32(r, entry + 4)});
+      }
     }
     if (ranges.empty()) ranges.push_back({0, uint32_t(text.size())});
     for (auto& rg : ranges) {
@@ -741,23 +747,32 @@ std::string convertBytes(const std::string& bytes) {
 
 }  // namespace
 
+static void writeFileAtomically(const std::string& dst, const std::string& bytes, const std::string& errMsg) {
+  static std::atomic<uint64_t> seq{0};
+  std::string part = dst + ".part" + std::to_string(::getpid()) + "-" + std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+  std::error_code ec;
+  {
+    std::ofstream out(part, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), std::streamsize(bytes.size()));
+    out.flush();
+    if (!out) {
+      std::filesystem::remove(part, ec);
+      throw Fail(errMsg);
+    }
+  }
+  std::filesystem::rename(part, dst, ec);
+  if (ec) {
+    std::filesystem::remove(part, ec);
+    throw Fail(errMsg);
+  }
+}
+
 bool kf8ToEpub(const std::string& srcPath, const std::string& dstEpub, std::string* error) {
   try {
     std::string bytes;
     if (!readAll(srcPath, bytes)) throw Fail("cannot read the file");
     std::string epub = convertBytes(bytes);
-    std::string part = dstEpub + ".part" + std::to_string(::getpid());
-    {
-      std::ofstream out(part, std::ios::binary | std::ios::trunc);
-      out.write(epub.data(), std::streamsize(epub.size()));
-      if (!out) throw Fail("cannot write " + part);
-    }
-    std::error_code ec;
-    std::filesystem::rename(part, dstEpub, ec);
-    if (ec) {
-      std::filesystem::remove(part, ec);
-      throw Fail("cannot write " + dstEpub);
-    }
+    writeFileAtomically(dstEpub, epub, "cannot write " + dstEpub);
     return true;
   } catch (const std::exception& e) {
     if (error) *error = e.what();
@@ -784,26 +799,28 @@ std::string kf8Resolve(const std::string& srcPath) {
     }
     const char* xdg = std::getenv("XDG_CACHE_HOME");
     const char* home = std::getenv("HOME");
-    std::filesystem::path dir = xdg && *xdg ? std::filesystem::path(xdg) : std::filesystem::path(home ? home : "/tmp") / ".cache";
-    dir /= "pagewren/kf8";
+    std::error_code ec;
+    std::filesystem::path dir;
+    if (xdg && *xdg) {
+      dir = std::filesystem::path(xdg) / "pagewren/kf8";
+    } else if (home && *home) {
+      dir = std::filesystem::path(home) / ".cache/pagewren/kf8";
+    } else {
+      auto tmp = std::filesystem::temp_directory_path(ec);
+      if (ec) return srcPath;
+      dir = tmp / ("pagewren-kf8-" + std::to_string(::getuid()));
+    }
     char name[48];
     std::snprintf(name, sizeof name, "%016llx-%zu-v%d.epub", (unsigned long long)fnv(pdb.d, fnv("pagewren")), pdb.d.size(), kConverterVersion);
     std::filesystem::path dst = dir / name;
-    std::error_code ec;
     if (std::filesystem::exists(dst, ec)) return dst.string();
     std::filesystem::create_directories(dir, ec);
+    if (ec) return srcPath;
     std::string epub = [&] {
       Converter c(pdb);
       return c.convert();
     }();
-    std::string part = dst.string() + ".part" + std::to_string(::getpid());
-    {
-      std::ofstream out(part, std::ios::binary | std::ios::trunc);
-      out.write(epub.data(), std::streamsize(epub.size()));
-      if (!out) throw Fail("cannot write the cache file");
-    }
-    std::filesystem::rename(part, dst, ec);
-    if (ec) throw Fail("cannot write the cache file");
+    writeFileAtomically(dst.string(), epub, "cannot write the cache file");
     return dst.string();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "kf8: %s: %s; opening it as an ordinary MOBI\n", srcPath.c_str(), e.what());

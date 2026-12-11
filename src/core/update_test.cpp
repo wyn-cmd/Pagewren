@@ -113,9 +113,30 @@ int main() {
     CHECK(plan(h, noSum).kind == Plan::Page);
   }
   CHECK(installCommand(Tool::Dnf, "/tmp/it's.rpm") == "sudo dnf install '/tmp/it'\\''s.rpm'");
+  CHECK(installCommand(Tool::Zypper, "/tmp/a.rpm") == "sudo zypper install '/tmp/a.rpm'");
+  CHECK(installCommand(Tool::Rpm, "/tmp/a.rpm") == "sudo rpm -U '/tmp/a.rpm'");
+  {
+    Host h;
+    h.exe = "/usr/bin/pagewren";
+    h.tools = {"rpm", "zypper"};
+    h.pkexec = true;
+    Plan p = plan(h, all);
+    CHECK(p.kind == Plan::PackageAuto && p.tool == Tool::Zypper && p.package.name == rpm);
+    h.tools = {"rpm"};
+    p = plan(h, all);
+    CHECK(p.kind == Plan::PackageAuto && p.tool == Tool::Rpm && p.package.name == rpm);
+  }
+  {
+    Release bad;
+    CHECK(parseRelease(R"({"tag_name":"v99.0.0","assets":"nope"})", "0.9.0", bad) == Parse::Bad);
+  }
 
   CHECK(sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
   CHECK(sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  // SHA-256 block padding boundaries (55, 56, 64 bytes).
+  CHECK(sha256(std::string(55, 'a')) == "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318");
+  CHECK(sha256(std::string(56, 'a')) == "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a");
+  CHECK(sha256(std::string(64, 'a')) == "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
   CHECK(sha256(std::string(1000, 'a')) == "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
   {
     std::string path = "update_test.tmp";
@@ -127,6 +148,7 @@ int main() {
   std::string hash(64, 'a');
   CHECK(expectedHash(hash + "  a.rpm\n" + std::string(64, 'B') + " *b.rpm\n", "a.rpm") == hash);
   CHECK(expectedHash(hash + "  a.rpm\n" + std::string(64, 'B') + " *b.rpm\n", "b.rpm") == std::string(64, 'b'));
+  CHECK(expectedHash(hash + "  a.rpm\r\n", "a.rpm") == hash);
   CHECK(expectedHash(hash + "  a.rpm\n", "c.rpm").empty());
   CHECK(expectedHash("tooshort  a.rpm\n", "a.rpm").empty());
 

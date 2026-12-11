@@ -367,7 +367,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
   void clearPending() {
     if (!pending) return;
     pending.reset();
-    rerender();
+    if (ready()) rerender();
   }
 
   const er::Highlight* findHighlight(int64_t id) const {
@@ -377,14 +377,16 @@ struct Reader : std::enable_shared_from_this<Reader> {
 
   // The notes list, the page and the stored state after any change to highlights.
   void refreshAnnotations() {
-    recomputeMarks();
-    rerender();
+    if (ready()) {
+      recomputeMarks();
+      rerender();
+    }
     rebuildNotes();
   }
 
   int64_t addHighlight(const er::TextRange& t, int color) {
     if (!store) return 0;
-    std::string chapter = chapterForPage(engine.pageOfRange(t.start, t.end));
+    std::string chapter = ready() ? chapterForPage(engine.pageOfRange(t.start, t.end)) : "";
     return store->addHighlight(key, t.start, t.end, t.text, chapter, color).value_or(0);
   }
 
@@ -442,7 +444,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
       else if (self->pending) self->copyText(self->pending->text);
     };
     if (id) a.editRange = [self, id]() {
-      if (self->closed) return;
+      if (self->closed || !self->ready()) return;
       self->startEditRange(id);
     };
     if (id) a.remove = [self, id]() {
@@ -770,8 +772,8 @@ struct Reader : std::enable_shared_from_this<Reader> {
     if (s.back() == '%') {
       std::string num = s.substr(0, s.size() - 1);
       char* end = nullptr;
-      double pct = std::strtod(num.c_str(), &end);
-      if (num.empty() || *end != '\0' || !(pct >= 0 && pct <= 100)) return false;
+      double pct = g_ascii_strtod(num.c_str(), &end);
+      if (num.empty() || end == num.c_str() || *end != '\0' || !(pct >= 0 && pct <= 100)) return false;
       target = static_cast<int>(std::lround(pct / 100 * (total - 1)));  // the scale of saveState's progress
     } else {
       if (s.size() > 9 || !std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) return false;
@@ -1068,7 +1070,8 @@ void Reader::selectCurrentChapter() {
   GtkListBoxRow* row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(tocList), idx);
   if (!row) return;
   gtk_list_box_select_row(GTK_LIST_BOX(tocList), row);
-  gtk_widget_grab_focus(GTK_WIDGET(row));  // scrolls it into view
+  GtkWidget* focus = gtk_window_get_focus(GTK_WINDOW(window));
+  if (focus && gtk_widget_is_ancestor(focus, side)) gtk_widget_grab_focus(GTK_WIDGET(row));
 }
 
 // ---- bookmarks ----
@@ -1330,6 +1333,7 @@ void resizeCb(int w, int h, gpointer data) {
 gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
   if (r->pageButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(r->pageButton))) return FALSE;  // the jump box has the keys
+  if (r->themeButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(r->themeButton))) return FALSE;  // the theme popover has the keys
   AdwOverlaySplitView* split = ADW_OVERLAY_SPLIT_VIEW(r->split);
   bool ctrl = mods & GDK_CONTROL_MASK;
   if (ctrl && key == GDK_KEY_comma) {
@@ -1391,8 +1395,12 @@ gboolean keyCb(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, g
     r->define(text);
     return TRUE;
   }
-  if (key == GDK_KEY_Escape) {  // the way to the controls for keyboard users
-    r->toggleControls();
+  if (key == GDK_KEY_Escape) {
+    if (gtk_window_is_fullscreen(GTK_WINDOW(r->window))) {
+      gtk_window_unfullscreen(GTK_WINDOW(r->window));
+    } else {
+      r->toggleControls();
+    }
     return TRUE;
   }
   if ((mods & GDK_ALT_MASK) && key == GDK_KEY_Left) {  // back from a followed link

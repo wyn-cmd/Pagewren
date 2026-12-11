@@ -552,10 +552,11 @@ void Dictionaries::rescan() {
     fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
     for (; !ec && it != end; it.increment(ec)) {
       if (it.depth() > 3) { it.disable_recursion_pending(); continue; }
-      if (!it->is_regular_file(ec) || it->path().extension() != ".ifo") continue;
+      std::error_code entryEc;
+      if (!it->is_regular_file(entryEc) || entryEc || it->path().extension() != ".ifo") continue;
       std::string path = it->path().string();
-      std::string canon = fs::weakly_canonical(it->path(), ec).string();
-      if (!seenIfo.insert(canon).second) continue;
+      std::string canon = fs::weakly_canonical(it->path(), entryEc).string();
+      if (!seenIfo.insert((entryEc || canon.empty()) ? path : canon).second) continue;
       auto d = StarDict::open(path);
       if (!d) {
         std::fprintf(stderr, "dict: skipping %s (not a usable StarDict dictionary)\n", path.c_str());
