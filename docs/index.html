@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Pagewren — Lightweight e-book reader for Linux</title>
-  <meta name="description" content="Pagewren is a lightweight e-book reader for Linux built with GTK4, libadwaita, C++17 and crengine. Reads EPUB, MOBI and AZW3 books with two-page spreads, highlights, offline StarDict dictionary lookup and near-zero idle CPU.">
-  <meta property="og:title" content="Pagewren — Lightweight e-book reader for Linux">
-  <meta property="og:description" content="Native GTK4 e-book reader for EPUB, MOBI and AZW3. Two-page spreads, highlights and Markdown export, offline WordNet/StarDict lookup, and low resource usage.">
+  <title>Pagewren - Lightweight e-book reader for Linux</title>
+  <meta name="description" content="Pagewren is a lightweight e-book reader for Linux built with GTK4, libadwaita, C++17, &amp; crengine. Reads EPUB, MOBI, &amp; AZW3 books with two-page spreads, highlights, offline StarDict dictionary lookup, &amp; near-zero idle CPU.">
+  <meta property="og:title" content="Pagewren - Lightweight e-book reader for Linux">
+  <meta property="og:description" content="Native GTK4 e-book reader for EPUB, MOBI, &amp; AZW3. Two-page spreads, highlights &amp; Markdown export, offline WordNet/StarDict lookup, &amp; low resource usage.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://wyn-cmd.github.io/Pagewren/">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
@@ -53,9 +53,9 @@
           <div class="hero-eyebrow">Linux Desktop · GTK4 &amp; libadwaita · C++17</div>
           <h1>A lightweight e-book reader for Linux.</h1>
           <p class="hero-lead">
-            Pagewren renders reflowable EPUB, MOBI and AZW3 books natively with crengine—no embedded browser,
-            no cloud accounts, and near-zero idle CPU. Built for reading with two-page spreads,
-            highlights, offline dictionaries and local reading statistics.
+            Pagewren renders reflowable EPUB, MOBI, &amp; AZW3 books natively with crengine, with no embedded browser,
+            no cloud accounts, &amp; near-zero idle CPU. It includes two-page spreads, highlights, offline
+            dictionaries, &amp; local reading statistics.
           </p>
           <div class="hero-actions">
             <a href="#install" class="btn btn-primary">Download v0.9.0</a>
@@ -178,71 +178,71 @@
     <section class="section" id="features">
       <div class="container">
         <div class="section-header">
-          <h2>Built for reading, not browsing</h2>
-          <p>Everything needed for long-form reading on a Linux desktop, kept in a single native C++ binary.</p>
+          <h2>Features</h2>
+          <p>A native C++ e-book reader for Linux desktops using GTK4, libadwaita, &amp; crengine.</p>
         </div>
 
         <div class="feature-grid">
           <article class="feature-card">
-            <h3>EPUB, MOBI &amp; AZW3</h3>
+            <h3>EPUB, MOBI, &amp; AZW3</h3>
             <p>
-              Reads reflowable EPUB 2 and EPUB 3 books with images, SVG graphics (via NanoSVG) and basic CSS.
-              DRM-free MOBI and AZW3 (Kindle KF8) files are converted to EPUB on first open and cached under
-              <code>~/.cache/pagewren/kf8</code>, preserving covers, images and the table of contents.
+              Reads reflowable EPUB 2 &amp; EPUB 3 books with images, SVG graphics (via NanoSVG), &amp; basic CSS.
+              DRM-free MOBI &amp; AZW3 (Kindle KF8) files are converted to EPUB on first open &amp; cached under
+              <code>~/.cache/pagewren/kf8</code>, keeping covers, images, &amp; the table of contents.
             </p>
           </article>
 
           <article class="feature-card">
             <h3>Two-page spreads &amp; typography</h3>
             <p>
-              Opens in a two-page spread by default with the first page on the right, and spans wide illustrations
+              Opens in a two-page spread by default with the first page on the right, &amp; draws wide illustrations
               across both pages. Configure font family, line spacing, margins, justification, per-language
-              hyphenation, and per-book theme and text size.
+              hyphenation, &amp; per-book theme &amp; text size.
             </p>
           </article>
 
           <article class="feature-card">
             <h3>GPU page turns &amp; gestures</h3>
             <p>
-              Pages render once to textures and animate on GTK's frame clock—choose a 3D spine flip, a slide
-              transition, or none. Horizontal touchpad swipes follow your fingers and settle with velocity;
-              animations disable automatically when GNOME reduce-motion is enabled.
+              Pages render once to textures &amp; animate on GTK's frame clock, with options for a 3D spine flip,
+              a slide transition, or no animation. Horizontal touchpad swipes follow your fingers &amp; settle with
+              velocity, &amp; animations turn off automatically when GNOME reduce-motion is enabled.
             </p>
           </article>
 
           <article class="feature-card">
-            <h3>Highlights, notes &amp; Markdown export</h3>
+            <h3>Highlights, notes, &amp; Markdown export</h3>
             <p>
               Drag to select text, tint highlights in four colours, drag handles to adjust a highlight's range,
-              and attach notes. Review all annotations in the docked Notes tab and copy or save them as
-              structured Markdown grouped by chapter.
+              &amp; attach notes. Browse all annotations in the docked Notes tab, &amp; copy or save them as
+              Markdown grouped by chapter.
             </p>
           </article>
 
           <article class="feature-card">
             <h3>Offline StarDict &amp; WordNet dictionary</h3>
             <p>
-              Select a word and press <code>Ctrl+D</code> to look up definitions locally from StarDict dictionaries
-              (including dictzip <code>.dict.dz</code> and synonym files) with inflection stemming. Optional
+              Select a word &amp; press <code>Ctrl+D</code> to look up definitions locally from StarDict dictionaries
+              (including dictzip <code>.dict.dz</code> &amp; synonym files) with inflection stemming. Optional
               WordNet 3.0 packaging provides 147,306 entries with no network access.
             </p>
           </article>
 
           <article class="feature-card">
-            <h3>Footnotes, links &amp; search</h3>
+            <h3>Footnotes, links, &amp; search</h3>
             <p>
-              Short footnote markers open in an inline popover over the page; internal links jump and push onto
-              a 50-step back stack (<code>Alt+←</code>); external links ask before opening. Full-book search
-              (<code>Ctrl+F</code>) folds case, spaces and apostrophes across inline markup.
+              Short footnote markers open in an inline popover over the page, internal links jump &amp; push onto
+              a 50-step back stack (<code>Alt+←</code>), &amp; external links ask before opening. Full-book search
+              (<code>Ctrl+F</code>) folds case, spaces, &amp; apostrophes across inline markup.
             </p>
           </article>
 
           <article class="feature-card">
-            <h3>Library, series &amp; metadata</h3>
+            <h3>Library, series, &amp; metadata</h3>
             <p>
-              Import books by file picker or drag and drop with content-hash deduplication. A Continue Reading row
-              surfaces active books; search by title, author or series (Calibre and EPUB 3 collections), filter by
-              status, sort, and edit library details without modifying the source file.
+              Import books via the file picker or drag &amp; drop with content-hash deduplication. A Continue Reading
+              row lists active books, &amp; you can search by title, author, or series (Calibre &amp; EPUB 3
+              collections), filter by status, sort, &amp; edit library details without touching the source file.
             </p>
           </article>
 
@@ -250,8 +250,8 @@
             <h3>Local reading statistics</h3>
             <p>
               Tracks reading time, pages read, reading pace (pages per hour), active streaks, a daily bar chart,
-              and a weekday-by-hour heatmap across 7-day, 30-day, yearly and all-time windows—stored solely in
-              your local SQLite database.
+              &amp; a weekday-by-hour heatmap across 7-day, 30-day, yearly, &amp; all-time windows. All stats are
+              stored locally in SQLite.
             </p>
           </article>
         </div>
@@ -263,8 +263,8 @@
         <div class="section-header">
           <h2>Measured footprint &amp; architecture</h2>
           <p>
-            Unlike Electron or WebKit-based readers, Pagewren links crengine statically into a single GTK4
-            process and stops all timers once a transition finishes.
+            Instead of an embedded browser or web view, Pagewren links crengine statically into a single GTK4
+            process &amp; stops all timers once a transition finishes.
           </p>
         </div>
 
@@ -272,7 +272,7 @@
           <div class="metric-card">
             <div class="metric-value">&lt; 0.1%</div>
             <div class="metric-label">Idle CPU</div>
-            <p class="metric-note">Measured over 60 s idle windows on Wayland; no background polling or timers.</p>
+            <p class="metric-note">Measured over 60 s idle windows on Wayland, with no background polling or timers.</p>
           </div>
           <div class="metric-card">
             <div class="metric-value">55 MB</div>
@@ -282,12 +282,12 @@
           <div class="metric-card">
             <div class="metric-value">1 process</div>
             <div class="metric-label">Single instance</div>
-            <p class="metric-note">Unique GApplication sharing GTK state and heap across open book windows.</p>
+            <p class="metric-note">Unique GApplication sharing GTK state &amp; heap across open book windows.</p>
           </div>
           <div class="metric-card">
             <div class="metric-value">0 servers</div>
-            <div class="metric-label">Local-first data</div>
-            <p class="metric-note">SQLite WAL store under <code>$XDG_DATA_HOME/pagewren</code>; no accounts or telemetry.</p>
+            <div class="metric-label">Local storage</div>
+            <p class="metric-note">SQLite WAL store under <code>$XDG_DATA_HOME/pagewren</code>, with no accounts or telemetry.</p>
           </div>
         </div>
 
@@ -295,19 +295,19 @@
           <div class="arch-layer">
             <span class="arch-tag">UI Layer</span>
             <h4>GTK4 &amp; libadwaita</h4>
-            <p>Library grid, auto-hiding reader header, docked sidebar, preferences, statistics and GPU page transitions.</p>
+            <p>Library grid, auto-hiding reader header, docked sidebar, preferences, statistics, &amp; GPU page transitions.</p>
           </div>
           <div class="arch-arrow" aria-hidden="true">→</div>
           <div class="arch-layer">
             <span class="arch-tag">Engine Adapter</span>
             <h4>Static crengine</h4>
-            <p>Single-layer wrapper handling EPUB layout, KF8 conversion, pagination, XPointer positions, links and hyphenation.</p>
+            <p>Single-layer wrapper handling EPUB layout, KF8 conversion, pagination, XPointer positions, links, &amp; hyphenation.</p>
           </div>
           <div class="arch-arrow" aria-hidden="true">→</div>
           <div class="arch-layer">
             <span class="arch-tag">Core</span>
             <h4>C++17 &amp; SQLite</h4>
-            <p>Library index, reading positions, bookmarks, highlights, Markdown export, StarDict lookup and reading sessions.</p>
+            <p>Library index, reading positions, bookmarks, highlights, Markdown export, StarDict lookup, &amp; reading sessions.</p>
           </div>
         </div>
       </div>
@@ -317,7 +317,7 @@
       <div class="container">
         <div class="section-header">
           <h2>Keyboard navigation</h2>
-          <p>Every reading control is reachable from the keyboard, alongside touchpad swipes, scroll wheel and click zones.</p>
+          <p>Every reading control works from the keyboard, alongside touchpad swipes, scroll wheel, &amp; click zones.</p>
         </div>
 
         <div class="shortcuts-grid">
@@ -327,7 +327,7 @@
           <div class="shortcut-row"><span class="keys"><kbd>Ctrl</kbd>+<kbd>D</kbd></span><span>Define selected word</span></div>
           <div class="shortcut-row"><span class="keys"><kbd>Ctrl</kbd>+<kbd>J</kbd></span><span>Jump to page number or percentage</span></div>
           <div class="shortcut-row"><span class="keys"><kbd>Ctrl</kbd>+<kbd>T</kbd></span><span>Toggle docked sidebar</span></div>
-          <div class="shortcut-row"><span class="keys"><kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></span><span>Increase, decrease or reset text size</span></div>
+          <div class="shortcut-row"><span class="keys"><kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></span><span>Increase, decrease, or reset text size</span></div>
           <div class="shortcut-row"><span class="keys"><kbd>Alt</kbd>+<kbd>←</kbd></span><span>Return after internal link jump</span></div>
           <div class="shortcut-row"><span class="keys"><kbd>F11</kbd></span><span>Toggle fullscreen reading</span></div>
           <div class="shortcut-row"><span class="keys"><kbd>Ctrl</kbd>+<kbd>,</kbd></span><span>Open preferences</span></div>
@@ -340,7 +340,7 @@
         <div class="section-header">
           <h2>Install Pagewren</h2>
           <p>
-            Prebuilt RPM, DEB and AppImage packages are published with SHA-256 checksums on every tagged release.
+            Prebuilt RPM, DEB, &amp; AppImage packages are published with SHA-256 checksums on every tagged release.
           </p>
         </div>
 
@@ -356,7 +356,7 @@
             <p class="install-desc">
               Download the latest <code>.rpm</code> package from the
               <a href="https://github.com/wyn-cmd/Pagewren/releases/latest" target="_blank" rel="noopener">GitHub release</a>
-              and install it with <code>dnf</code> (or <code>zypper</code> on openSUSE):
+              &amp; install it with <code>dnf</code> (or <code>zypper</code> on openSUSE):
             </p>
             <div class="code-block">
               <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.0/pagewren-0.9.0-1.fc45.x86_64.rpm
@@ -368,10 +368,10 @@ sudo dnf install ./pagewren-0.9.0-1.fc45.x86_64.rpm</code></pre>
 
           <div class="install-panel" data-install-panel="deb">
             <p class="install-desc">
-              Requires Debian trixie, Ubuntu 24.10 or newer (<code>libunibreak &ge; 6.0</code> and <code>harfbuzz &ge; 8.0</code>).
+              Requires Debian trixie, Ubuntu 24.10, or newer (<code>libunibreak &ge; 6.0</code> &amp; <code>harfbuzz &ge; 8.0</code>).
               Download the latest <code>.deb</code> from the
               <a href="https://github.com/wyn-cmd/Pagewren/releases/latest" target="_blank" rel="noopener">GitHub release</a>
-              and install with <code>apt</code>:
+              &amp; install with <code>apt</code>:
             </p>
             <div class="code-block">
               <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.0/pagewren_0.9.0-1_amd64.deb
@@ -388,7 +388,7 @@ sudo apt install ./pagewren_0.9.0-1_amd64.deb</code></pre>
             <p class="install-desc">
               Download the latest AppImage from the
               <a href="https://github.com/wyn-cmd/Pagewren/releases/latest" target="_blank" rel="noopener">GitHub release</a>,
-              mark it executable and run:
+              mark it executable, &amp; run:
             </p>
             <div class="code-block">
               <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.0/Pagewren-0.9.0-x86_64.AppImage
@@ -396,13 +396,13 @@ chmod +x Pagewren-0.9.0-x86_64.AppImage
 ./Pagewren-0.9.0-x86_64.AppImage</code></pre>
               <button type="button" class="copy-btn" data-copy="curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.0/Pagewren-0.9.0-x86_64.AppImage&#10;chmod +x Pagewren-0.9.0-x86_64.AppImage&#10;./Pagewren-0.9.0-x86_64.AppImage">Copy</button>
             </div>
-            <p class="install-footnote">Built-in update checks verify the release <code>.sha256</code> file and can swap the AppImage in place.</p>
+            <p class="install-footnote">Built-in update checks verify the release <code>.sha256</code> file &amp; can swap the AppImage in place.</p>
           </div>
 
           <div class="install-panel" data-install-panel="source">
             <p class="install-desc">
-              crengine is vendored as a git submodule and linked statically. Install the GTK4, libadwaita, SQLite and
-              font/image development headers listed in <a href="https://github.com/wyn-cmd/Pagewren#build" target="_blank" rel="noopener">README.md</a>, then build with CMake and Ninja:
+              crengine is vendored as a git submodule &amp; linked statically. Install the GTK4, libadwaita, SQLite, &amp;
+              font/image development headers listed in <a href="https://github.com/wyn-cmd/Pagewren#build" target="_blank" rel="noopener">README.md</a>, then build with CMake &amp; Ninja:
             </p>
             <div class="code-block">
               <pre><code>git clone --recursive https://github.com/wyn-cmd/Pagewren.git
