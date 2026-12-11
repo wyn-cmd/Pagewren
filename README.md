@@ -2,6 +2,7 @@
 
 A lightweight, efficient e-book reader for Linux (GTK4, C++, crengine).
 
+Project site: <https://wyn-cmd.github.io/Pagewren/>.
 Licensed under the GNU General Public License, version 3 or later. See [LICENSE](LICENSE).
 The design, priorities and decision log are in [SPEC.md](SPEC.md).
 
