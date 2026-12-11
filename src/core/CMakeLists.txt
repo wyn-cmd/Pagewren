@@ -30,3 +30,8 @@ add_executable(er-dict-test dict_test.cpp)
 target_link_libraries(er-dict-test PRIVATE er_core ZLIB::ZLIB)
 target_compile_options(er-dict-test PRIVATE -Wall -Wextra)
 add_test(NAME dict COMMAND er-dict-test)
+
+add_executable(er-kf8-test kf8_test.cpp)
+target_link_libraries(er-kf8-test PRIVATE er_core)
+target_compile_options(er-kf8-test PRIVATE -Wall -Wextra)
+add_test(NAME kf8 COMMAND er-kf8-test)

@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  build-and-test:
+    name: Build and test (Debian trixie)
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install git in the container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install build dependencies
+        run: |
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libgtk-4-dev libadwaita-1-dev libsqlite3-dev libfreetype-dev \
+            libfribidi-dev libharfbuzz-dev libfontconfig-dev zlib1g-dev \
+            libpng-dev libjpeg-dev libunibreak-dev libwebp-dev \
+            libutf8proc-dev libxxhash-dev desktop-file-utils \
+            fonts-dejavu-core
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Validate desktop entry
+        run: desktop-file-validate data/io.github.wyn-cmd.Pagewren.desktop

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -58,8 +59,12 @@ int registerFamily(const std::string& family, std::string* face = nullptr) {
           *face = reinterpret_cast<const char*>(fam);
         std::string path(reinterpret_cast<const char*>(file));
         // Count fonts already registered by an earlier open too, or a second book would report "no font".
-        if (!g.registered.insert(path).second) ++added;
-        else if (fontMan->RegisterFont(lString8(path.c_str()))) ++added;
+        if (g.registered.count(path)) {
+          ++added;
+        } else if (fontMan->RegisterFont(lString8(path.c_str()))) {
+          g.registered.insert(path);
+          ++added;
+        }
       }
       if (match) FcPatternDestroy(match);
       FcPatternDestroy(pat);
@@ -265,8 +270,9 @@ Engine::~Engine() = default;
 
 bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s) {
   ER_LOCK;
-  if (!globals().ok) return false;
+  if (!globals().ok || w <= 0 || h <= 0) return false;
   loadHyphenationDictionaries();
+  EngineSettings stored = s;
   std::string face;
   if (registerFamily(s.fontFamily, &face) == 0) {
     face.clear();
@@ -274,31 +280,34 @@ bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s
       std::fprintf(stderr, "engine: no usable font found\n");
       return false;
     }
+    stored.fontFamily = "serif";
   }
   auto view = std::make_unique<LVDocView>(32, true);
-  view->setViewMode(DVM_PAGES, s.spread ? 2 : 1);
-  view->setVisiblePageCount(s.spread ? 2 : 1, false);  // false: crengine's own "is the window wide enough" check is the UI's job
+  view->setViewMode(DVM_PAGES, stored.spread ? 2 : 1);
+  view->setVisiblePageCount(stored.spread ? 2 : 1, false);  // false: crengine's own "is the window wide enough" check is the UI's job
   view->setPageHeaderInfo(0);  // no header/status line: the UI owns all chrome
-  view->setPageMargins(lvRect(s.marginPx, s.marginPx, s.marginPx, s.marginPx));
+  view->setPageMargins(lvRect(stored.marginPx, stored.marginPx, stored.marginPx, stored.marginPx));
   view->setDefaultFontFace(lString8(face.c_str()));
-  view->setFontSize(s.fontSizePx);
-  view->setTextColor(s.textColor);
-  view->setBackgroundColor(s.backgroundColor);
-  view->setDefaultInterlineSpace(s.lineSpacingPct);
+  view->setFontSize(stored.fontSizePx);
+  view->setTextColor(stored.textColor);
+  view->setBackgroundColor(stored.backgroundColor);
+  view->setDefaultInterlineSpace(stored.lineSpacingPct);
   std::string cssDir = stylesheetDirectory();
   std::string css = readFile(cssDir + "/epub.css");
   if (css.empty()) std::fprintf(stderr, "engine: warning: epub.css not found in %s\n", cssDir.c_str());
-  impl_->baseCss = css;
-  impl_->face = face;
-  view->setStyleSheet(lString8(styleSheetFor(css, s, face).c_str()));
+  view->setStyleSheet(lString8(styleSheetFor(css, stored, face).c_str()));
   view->Resize(w, h);
   // A KF8 book (AZW3) is converted to a cached EPUB first; anything else is opened as it is.
   if (!view->LoadDocument(kf8Resolve(path).c_str())) return false;
   impl_->view = std::move(view);
+  impl_->baseCss = std::move(css);
+  impl_->face = std::move(face);
   impl_->w = w;
   impl_->h = h;
-  impl_->cur = s;
+  impl_->cur = stored;
   impl_->stale = true;
+  impl_->scanned = false;
+  impl_->wide.clear();
   return true;
 }
 
@@ -306,7 +315,7 @@ bool Engine::isOpen() const { return impl_->view != nullptr; }
 
 void Engine::resize(int w, int h) {
   ER_LOCK;
-  if (!impl_->view || (w == impl_->w && h == impl_->h)) return;
+  if (!impl_->view || w <= 0 || h <= 0 || (w == impl_->w && h == impl_->h)) return;
   impl_->w = w;
   impl_->h = h;
   impl_->stale = true;
@@ -316,7 +325,7 @@ void Engine::resize(int w, int h) {
 void Engine::apply(int w, int h, const EngineSettings& s) {
   ER_LOCK;
   Impl& I = *impl_;
-  if (!I.view) return;
+  if (!I.view || w <= 0 || h <= 0) return;
   const EngineSettings& c = I.cur;
   bool same = w == I.w && h == I.h && s.fontFamily == c.fontFamily && s.fontSizePx == c.fontSizePx &&
               s.marginPx == c.marginPx && s.textColor == c.textColor && s.backgroundColor == c.backgroundColor &&
@@ -339,8 +348,9 @@ void Engine::apply(int w, int h, const EngineSettings& s) {
   if (s.fontSizePx != c.fontSizePx) I.view->setFontSize(s.fontSizePx);
   if (s.marginPx != c.marginPx) I.view->setPageMargins(lvRect(s.marginPx, s.marginPx, s.marginPx, s.marginPx));
   if (s.lineSpacingPct != c.lineSpacingPct) I.view->setDefaultInterlineSpace(s.lineSpacingPct);
-  if (s.justify != c.justify || s.spread != c.spread || s.forceFont != c.forceFont || s.fontFamily != c.fontFamily ||
-      s.textColor != c.textColor || s.backgroundColor != c.backgroundColor || s.hyphenate != c.hyphenate)
+  if (stored.justify != c.justify || stored.spread != c.spread || stored.forceFont != c.forceFont ||
+      stored.fontFamily != c.fontFamily || stored.textColor != c.textColor ||
+      stored.backgroundColor != c.backgroundColor || stored.hyphenate != c.hyphenate)
     I.view->setStyleSheet(lString8(styleSheetFor(I.baseCss, stored, I.face).c_str()));
   if (s.textColor != c.textColor) I.view->setTextColor(s.textColor);
   if (s.backgroundColor != c.backgroundColor) I.view->setBackgroundColor(s.backgroundColor);
@@ -383,21 +393,32 @@ bool Engine::prevPage() {
   return impl_->view->getCurPage() != before;
 }
 
+static void copyDrawBuf(LVColorDrawBuf& buf, int w, int h, PageImage& out) {
+  out.width = w;
+  out.height = h;
+  out.stride = w * 4;
+  out.pixels.resize(static_cast<size_t>(out.stride) * h);
+  for (int y = 0; y < h; ++y)
+    std::copy_n(buf.GetScanLine(y), out.stride, out.pixels.data() + static_cast<size_t>(y) * out.stride);
+}
+
 void Engine::render(PageImage& out) {
   ER_LOCK;
-  if (!impl_->view) return;
+  if (!impl_->view || impl_->w <= 0 || impl_->h <= 0) return;
   impl_->ensureLayout();
   LVColorDrawBuf buf(impl_->w, impl_->h, 32);
   impl_->view->Draw(buf, false);
   if (const WideImage* wi = impl_->wideAt(impl_->view->getCurPage(true))) {
     // A spread-wide image: replace the two pages with the image, fitted inside the margins.
-    LVImageSourceRef src = wi->img.getNode()->getObjectImageSource();
-    if (!src.isNull() && src->GetWidth() > 0 && src->GetHeight() > 0) {
-      int m = impl_->cur.marginPx, aw = std::max(1, impl_->w - 2 * m), ah = std::max(1, impl_->h - 2 * m);
-      double k = std::min(double(aw) / src->GetWidth(), double(ah) / src->GetHeight());
-      int dw = std::max(1, int(src->GetWidth() * k)), dh = std::max(1, int(src->GetHeight() * k));
-      buf.FillRect(0, 0, impl_->w, impl_->h, impl_->cur.backgroundColor);
-      buf.Draw(src, (impl_->w - dw) / 2, (impl_->h - dh) / 2, dw, dh, true);
+    if (ldomNode* node = wi->img.getNode()) {
+      LVImageSourceRef src = node->getObjectImageSource();
+      if (!src.isNull() && src->GetWidth() > 0 && src->GetHeight() > 0) {
+        int m = impl_->cur.marginPx, aw = std::max(1, impl_->w - 2 * m), ah = std::max(1, impl_->h - 2 * m);
+        double k = std::min(double(aw) / src->GetWidth(), double(ah) / src->GetHeight());
+        int dw = std::max(1, int(src->GetWidth() * k)), dh = std::max(1, int(src->GetHeight() * k));
+        buf.FillRect(0, 0, impl_->w, impl_->h, impl_->cur.backgroundColor);
+        buf.Draw(src, (impl_->w - dw) / 2, (impl_->h - dh) / 2, dw, dh, true);
+      }
     }
   }
   if (impl_->cur.spread && !impl_->wideAt(impl_->view->getCurPage(true))) {
@@ -418,12 +439,7 @@ void Engine::render(PageImage& out) {
     }
     buf.FillRect(mid - thick / 2, 0, mid - thick / 2 + thick, impl_->h, mix(0.28));
   }
-  out.width = impl_->w;
-  out.height = impl_->h;
-  out.stride = impl_->w * 4;
-  out.pixels.resize(static_cast<size_t>(out.stride) * out.height);
-  for (int y = 0; y < out.height; ++y)
-    std::copy_n(buf.GetScanLine(y), out.stride, out.pixels.data() + static_cast<size_t>(y) * out.stride);
+  copyDrawBuf(buf, impl_->w, impl_->h, out);
 }
 
 std::string Engine::position() {
@@ -461,51 +477,54 @@ int Engine::pageOfPosition(const std::string& position) {
   return impl_->view->getBookmarkPage(p);
 }
 
+namespace {
+
+// Collapses runs of whitespace (including line breaks the range text keeps) to single spaces.
+std::string collapseSpaces(const lString32& text, int maxChars = -1, bool* truncated = nullptr) {
+  lString32 out;
+  bool space = true;  // swallow leading whitespace
+  int i = 0;
+  for (; i < text.length() && (maxChars < 0 || out.length() < maxChars); ++i) {
+    lChar32 c = text[i];
+    bool ws = c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 0x00A0;
+    if (ws) {
+      if (!space) out << lChar32(' ');
+      space = true;
+    } else {
+      out << c;
+      space = false;
+    }
+  }
+  if (truncated) {
+    *truncated = false;
+    for (; i < text.length(); ++i) {
+      lChar32 c = text[i];
+      if (!(c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 0x00A0)) {
+        *truncated = true;
+        break;
+      }
+    }
+  }
+  std::string s = toUtf8(out);
+  while (!s.empty() && s.back() == ' ') s.pop_back();
+  return s;
+}
+
+std::string tidyText(const lString32& text) { return collapseSpaces(text); }
+
+}  // namespace
+
 std::string Engine::pageSnippet(int maxChars) {
   ER_LOCK;
   if (!impl_->view || maxChars <= 0) return "";
   impl_->ensureLayout();
-  lString32 text = impl_->view->getPageText(false);
-  lString32 out;
-  bool space = true;  // swallow leading whitespace
-  for (int i = 0; i < text.length() && out.length() < maxChars; ++i) {
-    lChar32 c = text[i];
-    bool ws = c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 0x00A0;
-    if (ws) {
-      if (!space) out << lChar32(' ');
-      space = true;
-    } else {
-      out << c;
-      space = false;
-    }
-  }
-  std::string s = toUtf8(out);
-  while (!s.empty() && s.back() == ' ') s.pop_back();
-  if (out.length() >= maxChars) s += "…";
+  bool truncated = false;
+  std::string s = collapseSpaces(impl_->view->getPageText(false), maxChars, &truncated);
+  if (truncated) s += "…";
   return s;
 }
 
 namespace {
-
-// Collapses runs of whitespace (including line breaks the range text keeps) to single spaces.
-std::string tidyText(const lString32& text) {
-  lString32 out;
-  bool space = true;
-  for (int i = 0; i < text.length(); ++i) {
-    lChar32 c = text[i];
-    bool ws = c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 0x00A0;
-    if (ws) {
-      if (!space) out << lChar32(' ');
-      space = true;
-    } else {
-      out << c;
-      space = false;
-    }
-  }
-  std::string s = toUtf8(out);
-  while (!s.empty() && s.back() == ' ') s.pop_back();
-  return s;
-}
 
 bool fillRange(ldomXRange& r, er::TextRange& out) {
   if (r.isNull()) return false;
@@ -548,6 +567,12 @@ bool Engine::selectBetween(int x1, int y1, int x2, int y2, TextRange& out) {
   ER_LOCK;
   if (!impl_->view) return false;
   impl_->ensureLayout();
+  auto hasWordAt = [&](int x, int y) {
+    ldomXPointer p = impl_->view->getNodeByPoint(lvPoint(x, y), true, true);
+    ldomXRange w;
+    return !p.isNull() && ldomXRange::getWordRange(w, p);
+  };
+  if (!hasWordAt(x1, y1) && !hasWordAt(x2, y2)) return false;
   ldomXRange wa, wb;
   if (!wordRangeAt(impl_->view.get(), x1, y1, true, wa) || !wordRangeAt(impl_->view.get(), x2, y2, true, wb)) return false;
   // Whole words at both ends, whichever order the points came in.
@@ -745,12 +770,7 @@ bool Engine::readInfo(const std::string& path, int thumbW, int thumbH, BookInfo&
   LVColorDrawBuf buf(w, h, 32);
   buf.Clear(0xFFFFFF);
   buf.Draw(img, 0, 0, w, h, true);
-  out.cover.width = w;
-  out.cover.height = h;
-  out.cover.stride = w * 4;
-  out.cover.pixels.resize(static_cast<size_t>(out.cover.stride) * h);
-  for (int y = 0; y < h; ++y)
-    std::copy_n(buf.GetScanLine(y), out.cover.stride, out.cover.pixels.data() + static_cast<size_t>(y) * out.cover.stride);
+  copyDrawBuf(buf, w, h, out.cover);
   out.hasCover = true;
   return true;
 }
@@ -773,9 +793,12 @@ double Engine::seriesIndex() const {
   // The raw string, not LVDocView::getSeriesNumber(): that one is an int, and EPUB 3 group-position (like Calibre's
   // series_index) may be "1.5".
   std::string s = toUtf8(impl_->view->getDocProps()->getStringDef(DOC_PROP_SERIES_NUMBER));
-  char* end = nullptr;
-  double v = std::strtod(s.c_str(), &end);
-  return end != s.c_str() && v > 0 && v < 100000 ? v : 0;
+  const char* p = s.data();
+  const char* end = p + s.size();
+  while (p < end && std::isspace(static_cast<unsigned char>(*p))) ++p;
+  double v = 0;
+  auto [ptr, ec] = std::from_chars(p, end, v);
+  return ec == std::errc{} && ptr != p && v > 0 && v < 100000 ? v : 0;
 }
 
 }  // namespace er

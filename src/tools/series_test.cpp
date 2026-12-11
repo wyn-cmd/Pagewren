@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // er-series-test book.epub "series name" index: checks the series and number the engine and readInfo report.
 // An empty name means the book has none (the index is then ignored).
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,18 @@ int main(int argc, char** argv) {
   CHECK(er::Engine::readInfo(argv[1], 100, 150, info));
   CHECK(info.series == series);
   CHECK(std::fabs(info.seriesIndex - index) < 1e-9);
+
+  // Decimal series indices (e.g. "1.5") must not truncate under comma-decimal locales.
+  const char* prevLocale = std::setlocale(LC_NUMERIC, nullptr);
+  std::string savedLocale = prevLocale ? prevLocale : "C";
+  for (const char* loc : {"fr_FR.UTF-8", "de_DE.UTF-8", "fr_FR.utf8", "de_DE.utf8"}) {
+    if (std::setlocale(LC_NUMERIC, loc)) {
+      CHECK(std::fabs(e.seriesIndex() - index) < 1e-9);
+      break;
+    }
+  }
+  std::setlocale(LC_NUMERIC, savedLocale.c_str());
+
   std::puts("series ok");
   return 0;
 }

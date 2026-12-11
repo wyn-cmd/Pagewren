@@ -45,6 +45,7 @@ struct State {
   std::string restartExe;
   enum Stage { Idle, Available, Working, Ready } stage = Idle;
   bool checking = false;
+  std::vector<std::function<void(const std::string&)>> checkWaiters;
 };
 State g;
 
@@ -157,6 +158,9 @@ void checkDone(GObject*, GAsyncResult* res, gpointer) {
     }
   }
   if (j->done) j->done(status);
+  auto waiters = std::move(g.checkWaiters);
+  g.checkWaiters.clear();
+  for (auto& w : waiters) if (w) w(status);
 }
 
 void startCheck(std::function<void(const std::string&)> done) {
@@ -380,7 +384,7 @@ void updater_check_now(er::Store* store, void (*done)(const char*, void*), void*
   if (!g.store) g.store = store;
   if (g.host.exe.empty()) g.host = detectHost();
   if (g.checking) {
-    if (done) done("Already checking…", user);
+    if (done) g.checkWaiters.push_back([done, user](const std::string& s) { done(s.c_str(), user); });
     return;
   }
   startCheck([done, user](const std::string& s) { if (done) done(s.c_str(), user); });

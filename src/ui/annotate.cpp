@@ -17,7 +17,6 @@ constexpr HighlightColor kColors[kHighlightColorCount] = {
 
 struct PopoverState {
   AnnotateActions actions;
-  bool acted = false;  // an action already ran and closed the popover itself
 };
 
 std::string hex(const HighlightColor& c) {
@@ -87,7 +86,6 @@ void annotate_popover_show(GtkWidget* parent, const GdkRectangle& rect, int curr
       auto* s = static_cast<PopoverState*>(d);
       int color = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "color")) - 1;
       std::function<void()> fn = [s, color] { if (s->actions.color) s->actions.color(color); };
-      s->acted = true;
       popdownAnd(GTK_WIDGET(btn), fn);
     })), st);
     gtk_box_append(GTK_BOX(swatches), b);
@@ -95,7 +93,7 @@ void annotate_popover_show(GtkWidget* parent, const GdkRectangle& rect, int curr
   gtk_box_append(GTK_BOX(col), swatches);
 
   auto wrap = [st](std::function<void()> AnnotateActions::*member) {
-    return new std::function<void()>([st, member] { st->acted = true; if (st->actions.*member) (st->actions.*member)(); });
+    return new std::function<void()>([st, member] { if (st->actions.*member) (st->actions.*member)(); });
   };
   gtk_box_append(GTK_BOX(col), actionButton("document-edit-symbolic", hasNote ? "Edit note" : "Add note", wrap(&AnnotateActions::note)));
   gtk_box_append(GTK_BOX(col), actionButton("system-search-symbolic", "Define", wrap(&AnnotateActions::define)));

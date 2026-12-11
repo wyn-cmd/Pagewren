@@ -148,7 +148,8 @@ struct Library : std::enable_shared_from_this<Library> {
   std::deque<std::string> queue;
   std::unordered_set<std::string> openAfter;  // source paths to open in a reader after import
   Summary summary;
-  GtkWidget *searchBar = nullptr, *searchEntry = nullptr;  // Ctrl+F: narrows the grid by title and author
+  GtkWidget *searchBar = nullptr, *searchEntry = nullptr, *findButton = nullptr;  // Ctrl+F: narrows the grid by title and author
+  bool resettingSearch = false;
   StatusFilter status = StatusFilter::All;
   SortOrder order = SortOrder::Recent;
   GtkWidget *statusDrop = nullptr, *sortDrop = nullptr;  // in the search bar, beside the entry
@@ -244,6 +245,7 @@ struct Library : std::enable_shared_from_this<Library> {
     gtk_string_list_splice(ids, 0, old, arr.data());
     showPage();
     rebuildShelf();
+    if (findButton) gtk_widget_set_sensitive(findButton, !entries.empty());
   }
 
   // Cheap refresh when the window regains focus (reading elsewhere changes progress and order).
@@ -467,8 +469,8 @@ void editSave(GtkButton*, gpointer data) {
   double index = 0;
   if (!number.empty()) {
     char* end = nullptr;
-    index = std::strtod(number.c_str(), &end);
-    if (*end != '\0' || !(index > 0 && index < 100000)) {
+    index = g_ascii_strtod(number.c_str(), &end);
+    if (end == number.c_str() || *end != '\0' || !(index > 0 && index < 100000)) {
       gtk_widget_add_css_class(d->number, "error");
       ok = false;
     }
@@ -568,6 +570,19 @@ void cardContextMenu(GtkGesture*, gpointer data) {
   gtk_menu_button_popup(GTK_MENU_BUTTON(static_cast<Card*>(data)->menu));
 }
 
+GtkWidget* makeCoverPlaceholder(const char* text, int maxWidthChars) {
+  GtkWidget* lbl = gtk_label_new(text);
+  gtk_label_set_wrap(GTK_LABEL(lbl), TRUE);
+  gtk_label_set_wrap_mode(GTK_LABEL(lbl), PANGO_WRAP_WORD_CHAR);
+  gtk_label_set_justify(GTK_LABEL(lbl), GTK_JUSTIFY_CENTER);
+  gtk_label_set_lines(GTK_LABEL(lbl), 6);
+  gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars(GTK_LABEL(lbl), maxWidthChars);
+  gtk_widget_add_css_class(lbl, "title-4");
+  gtk_widget_add_css_class(lbl, "dim-label");
+  return lbl;
+}
+
 void factorySetup(GtkSignalListItemFactory*, GtkListItem* item, gpointer lib) {
   Card* c = new Card;
   c->lib = static_cast<Library*>(lib);
@@ -575,15 +590,7 @@ void factorySetup(GtkSignalListItemFactory*, GtkListItem* item, gpointer lib) {
   c->picture = gtk_picture_new();
   gtk_picture_set_content_fit(GTK_PICTURE(c->picture), GTK_CONTENT_FIT_CONTAIN);
   gtk_picture_set_can_shrink(GTK_PICTURE(c->picture), TRUE);
-  c->placeholder = gtk_label_new("");
-  gtk_label_set_wrap(GTK_LABEL(c->placeholder), TRUE);
-  gtk_label_set_wrap_mode(GTK_LABEL(c->placeholder), PANGO_WRAP_WORD_CHAR);
-  gtk_label_set_justify(GTK_LABEL(c->placeholder), GTK_JUSTIFY_CENTER);
-  gtk_label_set_lines(GTK_LABEL(c->placeholder), 6);
-  gtk_label_set_ellipsize(GTK_LABEL(c->placeholder), PANGO_ELLIPSIZE_END);
-  gtk_label_set_max_width_chars(GTK_LABEL(c->placeholder), 14);
-  gtk_widget_add_css_class(c->placeholder, "title-4");
-  gtk_widget_add_css_class(c->placeholder, "dim-label");
+  c->placeholder = makeCoverPlaceholder("", 14);
   gtk_widget_set_margin_start(c->placeholder, 12);
   gtk_widget_set_margin_end(c->placeholder, 12);
 
@@ -714,7 +721,7 @@ void factoryBind(GtkSignalListItemFactory*, GtkListItem* item, gpointer) {
   gtk_widget_set_visible(c->progress, e->started && pct < 100);
   gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(c->progress), e->progress);
   if (!e->started) gtk_label_set_text(GTK_LABEL(c->status), "New");
-  else if (e->progress >= 0.995) gtk_label_set_text(GTK_LABEL(c->status), "Finished");
+  else if (e->progress >= kFinishedAt) gtk_label_set_text(GTK_LABEL(c->status), "Finished");
   else gtk_label_set_text(GTK_LABEL(c->status), (std::to_string(pct) + "% read").c_str());
 }
 
@@ -749,15 +756,7 @@ GtkWidget* shelfCard(Library* lib, const er::LibraryEntry& e) {
     gtk_picture_set_content_fit(GTK_PICTURE(cover), GTK_CONTENT_FIT_CONTAIN);
     gtk_picture_set_can_shrink(GTK_PICTURE(cover), TRUE);
   } else {
-    cover = gtk_label_new(e.title.c_str());
-    gtk_label_set_wrap(GTK_LABEL(cover), TRUE);
-    gtk_label_set_wrap_mode(GTK_LABEL(cover), PANGO_WRAP_WORD_CHAR);
-    gtk_label_set_justify(GTK_LABEL(cover), GTK_JUSTIFY_CENTER);
-    gtk_label_set_lines(GTK_LABEL(cover), 6);
-    gtk_label_set_ellipsize(GTK_LABEL(cover), PANGO_ELLIPSIZE_END);
-    gtk_label_set_max_width_chars(GTK_LABEL(cover), 12);
-    gtk_widget_add_css_class(cover, "title-4");
-    gtk_widget_add_css_class(cover, "dim-label");
+    cover = makeCoverPlaceholder(e.title.c_str(), 12);
   }
   gtk_widget_set_size_request(cover, kShelfCoverW, kShelfCoverH);
 
@@ -849,6 +848,7 @@ gboolean dropped(GtkDropTarget*, const GValue* value, double, double, gpointer d
 
 gboolean libraryKey(GtkEventControllerKey*, guint key, guint, GdkModifierType mods, gpointer data) {
   Library* lib = static_cast<Library*>(data);
+  if (adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(lib->window))) return FALSE;
   if ((mods & GDK_CONTROL_MASK) && (key == GDK_KEY_o || key == GDK_KEY_O)) {
     chooseFiles(lib);
     return TRUE;
@@ -976,10 +976,10 @@ void library_window_show(GtkApplication* app, er::Store* store) {
     statistics_show(l->window, l->store);
   }), lib.get());
   adw_header_bar_pack_end(ADW_HEADER_BAR(header), statsButton);
-  GtkWidget* findButton = gtk_toggle_button_new();
-  gtk_button_set_icon_name(GTK_BUTTON(findButton), "system-search-symbolic");
-  gtk_widget_set_tooltip_text(findButton, "Find a book (Ctrl+F)");
-  adw_header_bar_pack_end(ADW_HEADER_BAR(header), findButton);
+  lib->findButton = gtk_toggle_button_new();
+  gtk_button_set_icon_name(GTK_BUTTON(lib->findButton), "system-search-symbolic");
+  gtk_widget_set_tooltip_text(lib->findButton, "Find a book (Ctrl+F)");
+  adw_header_bar_pack_end(ADW_HEADER_BAR(header), lib->findButton);
   lib->spinner = gtk_spinner_new();
   gtk_widget_set_visible(lib->spinner, FALSE);
   gtk_widget_set_tooltip_text(lib->spinner, "Adding books…");
@@ -1026,7 +1026,7 @@ void library_window_show(GtkApplication* app, er::Store* store) {
   g_signal_connect(lib->statusDrop, "notify::selected", G_CALLBACK(+[](GObject* o, GParamSpec*, gpointer d) {
     Library* l = static_cast<Library*>(d);
     l->status = static_cast<StatusFilter>(gtk_drop_down_get_selected(GTK_DROP_DOWN(o)));
-    l->reload();
+    if (!l->resettingSearch) l->reload();
   }), lib.get());
   g_signal_connect(lib->sortDrop, "notify::selected", G_CALLBACK(+[](GObject* o, GParamSpec*, gpointer d) {
     Library* l = static_cast<Library*>(d);
@@ -1044,20 +1044,23 @@ void library_window_show(GtkApplication* app, er::Store* store) {
   gtk_box_append(GTK_BOX(row), lib->sortDrop);
   gtk_search_bar_set_child(GTK_SEARCH_BAR(lib->searchBar), row);
   gtk_search_bar_connect_entry(GTK_SEARCH_BAR(lib->searchBar), GTK_EDITABLE(lib->searchEntry));
-  g_object_bind_property(findButton, "active", lib->searchBar, "search-mode-enabled",
+  g_object_bind_property(lib->findButton, "active", lib->searchBar, "search-mode-enabled",
                          static_cast<GBindingFlags>(G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE));
   g_signal_connect(lib->searchBar, "notify::search-mode-enabled", G_CALLBACK(+[](GObject* bar, GParamSpec*, gpointer d) {
     // Closing the bar clears the search and the status filter, so the whole library shows again. The
     // sort order stays.
     Library* l = static_cast<Library*>(d);
     if (gtk_search_bar_get_search_mode(GTK_SEARCH_BAR(bar))) return;
+    l->resettingSearch = true;
     gtk_editable_set_text(GTK_EDITABLE(l->searchEntry), "");
     if (l->status != StatusFilter::All) gtk_drop_down_set_selected(GTK_DROP_DOWN(l->statusDrop), 0);
+    l->resettingSearch = false;
+    l->reload();
   }), lib.get());
   g_signal_connect(lib->searchEntry, "search-changed", G_CALLBACK(+[](GtkSearchEntry* e, gpointer d) {
     Library* l = static_cast<Library*>(d);
     l->query = searchWords(gtk_editable_get_text(GTK_EDITABLE(e)));
-    l->reload();
+    if (!l->resettingSearch) l->reload();
   }), lib.get());
   g_signal_connect(lib->searchEntry, "activate", G_CALLBACK(+[](GtkSearchEntry*, gpointer d) {
     // Enter moves to the first match so the arrow keys and Enter open it.

@@ -328,6 +328,11 @@ Dialog* build() {
   adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), adw_header_bar_new());
   adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), scroll);
   adw_dialog_set_child(d->dialog, view);
+  g_signal_connect(d->dialog, "closed", G_CALLBACK(+[](AdwDialog*, gpointer data) {
+    auto* dlg = static_cast<Dialog*>(data);
+    if (g_dialog == dlg) g_dialog = nullptr;
+    delete dlg;
+  }), d);
   return d;
 }
 
