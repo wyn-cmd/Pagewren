@@ -26,7 +26,6 @@ void er_page_view_set_progress(ErPageView* v, double progress);  // 0..1, only a
 void er_page_view_finish(ErPageView* v, gboolean commit);
 // Snaps a begun transition to its end state at once (a running animation keeps its own direction).
 void er_page_view_complete(ErPageView* v, gboolean commit);
-gboolean er_page_view_in_transition(ErPageView* v);  // begun and not yet finished or completed
 
 // Whether the textures are two facing pages. A flip then turns the right-hand page about the spine.
 void er_page_view_set_spread(ErPageView* v, gboolean spread);

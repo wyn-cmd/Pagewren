@@ -349,44 +349,42 @@ class StarDict {
       out += t;
     };
     size_t pos = 0;
+    auto readField = [&](char type, bool last, bool requireNul, std::string& data) {
+      if (last) {
+        data = body.substr(pos);
+        pos = body.size();
+        return true;
+      }
+      if (type >= 'a' && type <= 'z') {
+        size_t z = body.find('\0', pos);
+        if (z == std::string::npos) {
+          if (requireNul) return false;
+          z = body.size();
+        }
+        data = body.substr(pos, z - pos);
+        pos = z + 1;
+        return true;
+      }
+      if (pos + 4 > body.size()) return false;
+      uint32_t len = be32(reinterpret_cast<const unsigned char*>(body.data()) + pos);
+      pos += 4;
+      if (pos + len > body.size()) return false;
+      data = body.substr(pos, len);
+      pos += len;
+      return true;
+    };
     if (!sameType.empty()) {
       for (size_t i = 0; i < sameType.size() && pos <= body.size(); ++i) {
         char type = sameType[i];
-        bool last = i + 1 == sameType.size();
         std::string data;
-        if (last) { data = body.substr(pos); pos = body.size(); }
-        else if (type >= 'a' && type <= 'z') {
-          size_t z = body.find('\0', pos);
-          if (z == std::string::npos) break;
-          data = body.substr(pos, z - pos);
-          pos = z + 1;
-        } else {
-          if (pos + 4 > body.size()) break;
-          uint32_t len = be32(reinterpret_cast<const unsigned char*>(body.data()) + pos);
-          pos += 4;
-          if (pos + len > body.size()) break;
-          data = body.substr(pos, len);
-          pos += len;
-        }
+        if (!readField(type, i + 1 == sameType.size(), true, data)) break;
         addField(type, data);
       }
     } else {
       while (pos < body.size()) {
         char type = body[pos++];
         std::string data;
-        if (type >= 'a' && type <= 'z') {
-          size_t z = body.find('\0', pos);
-          if (z == std::string::npos) z = body.size();
-          data = body.substr(pos, z - pos);
-          pos = z + 1;
-        } else {
-          if (pos + 4 > body.size()) break;
-          uint32_t len = be32(reinterpret_cast<const unsigned char*>(body.data()) + pos);
-          pos += 4;
-          if (pos + len > body.size()) break;
-          data = body.substr(pos, len);
-          pos += len;
-        }
+        if (!readField(type, false, false, data)) break;
         addField(type, data);
       }
     }

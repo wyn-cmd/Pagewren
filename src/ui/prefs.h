@@ -35,9 +35,6 @@ int prefs_font_count();
 const char* prefs_font_label(int choice);
 const char* prefs_font_family(int choice);  // fontconfig pattern
 
-// Colours the reader should use now (resolves "system" through the current light or dark style).
-ThemeColors prefs_theme_colors();
-
 // Page colours for one theme (a PrefTheme value; THEME_SYSTEM follows the current style).
 ThemeColors prefs_theme_colors_for(int theme);
 

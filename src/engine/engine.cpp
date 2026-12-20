@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -28,6 +29,7 @@ struct Globals {
   ~Globals() { ShutdownFontManager(); }
   bool ok = false;
   std::set<std::string> registered;  // font files already given to crengine
+  std::map<std::string, std::string> matchedFamilies;  // requested family -> matched fontconfig face name
 };
 Globals& globals() {
   static Globals g;
@@ -38,8 +40,13 @@ Globals& globals() {
 // `face` (optional) receives the real family name fontconfig matched, which is the name crengine knows.
 int registerFamily(const std::string& family, std::string* face = nullptr) {
   Globals& g = globals();
+  if (auto it = g.matchedFamilies.find(family); it != g.matchedFamilies.end()) {
+    if (face && face->empty()) *face = it->second;
+    return it->second.empty() ? 0 : 1;
+  }
   if (!FcInit()) return 0;
   int added = 0;
+  std::string matched;
   const int weights[] = {FC_WEIGHT_REGULAR, FC_WEIGHT_BOLD};
   const int slants[] = {FC_SLANT_ROMAN, FC_SLANT_ITALIC};
   for (int w : weights) {
@@ -55,8 +62,8 @@ int registerFamily(const std::string& family, std::string* face = nullptr) {
       FcChar8* file = nullptr;
       if (match && FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch) {
         FcChar8* fam = nullptr;
-        if (face && face->empty() && FcPatternGetString(match, FC_FAMILY, 0, &fam) == FcResultMatch)
-          *face = reinterpret_cast<const char*>(fam);
+        if (matched.empty() && FcPatternGetString(match, FC_FAMILY, 0, &fam) == FcResultMatch)
+          matched = reinterpret_cast<const char*>(fam);
         std::string path(reinterpret_cast<const char*>(file));
         // Count fonts already registered by an earlier open too, or a second book would report "no font".
         if (g.registered.count(path)) {
@@ -69,6 +76,12 @@ int registerFamily(const std::string& family, std::string* face = nullptr) {
       if (match) FcPatternDestroy(match);
       FcPatternDestroy(pat);
     }
+  }
+  if (added > 0) {
+    g.matchedFamilies[family] = matched;
+    if (face && face->empty()) *face = matched;
+  } else {
+    g.matchedFamilies[family] = "";
   }
   return added;
 }
@@ -173,6 +186,7 @@ constexpr double kWideAspect = 1.3;    // ... and its width over height
 
 struct Engine::Impl {
   std::unique_ptr<LVDocView> view;
+  std::unique_ptr<LVColorDrawBuf> drawBuf;
   int w = 0, h = 0;
   EngineSettings cur;
   std::string baseCss, face;
@@ -406,7 +420,9 @@ void Engine::render(PageImage& out) {
   ER_LOCK;
   if (!impl_->view || impl_->w <= 0 || impl_->h <= 0) return;
   impl_->ensureLayout();
-  LVColorDrawBuf buf(impl_->w, impl_->h, 32);
+  if (!impl_->drawBuf || impl_->drawBuf->GetWidth() != impl_->w || impl_->drawBuf->GetHeight() != impl_->h)
+    impl_->drawBuf = std::make_unique<LVColorDrawBuf>(impl_->w, impl_->h, 32);
+  LVColorDrawBuf& buf = *impl_->drawBuf;
   impl_->view->Draw(buf, false);
   if (const WideImage* wi = impl_->wideAt(impl_->view->getCurPage(true))) {
     // A spread-wide image: replace the two pages with the image, fitted inside the margins.
