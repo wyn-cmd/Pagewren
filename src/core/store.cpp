@@ -417,6 +417,24 @@ std::string Store::coversDir() const { return impl_->dataDir + "/covers"; }
 std::string Store::bookFilePath(const std::string& hash) const { return booksDir() + "/" + hash + ".epub"; }
 std::string Store::coverFilePath(const std::string& hash) const { return coversDir() + "/" + hash + ".png"; }
 
+namespace {
+LibraryEntry readLibraryEntry(const Store& store, sqlite3_stmt* s) {
+  LibraryEntry e;
+  e.id = sqlite3_column_int64(s, 0);
+  e.hash = colText(s, 1);
+  e.title = colText(s, 2);
+  e.author = colText(s, 3);
+  e.added = sqlite3_column_int64(s, 4);
+  e.started = sqlite3_column_type(s, 5) != SQLITE_NULL;
+  e.progress = e.started ? sqlite3_column_double(s, 5) : 0;
+  e.series = colText(s, 6);
+  e.seriesIndex = sqlite3_column_double(s, 7);
+  e.path = store.bookFilePath(e.hash);
+  e.coverPath = store.coverFilePath(e.hash);
+  return e;
+}
+}  // namespace
+
 std::vector<LibraryEntry> Store::libraryEntries() {
   std::vector<LibraryEntry> out;
   // Reading state is keyed by the copy's path; recent reading sorts first, never-opened books by date added.
@@ -426,21 +444,7 @@ std::vector<LibraryEntry> Store::libraryEntries() {
          " ORDER BY COALESCE(b.last_opened, l.added) DESC, l.id DESC");
   if (!q.ok) return out;
   q.text(1, booksDir() + "/");
-  while (sqlite3_step(q.s) == SQLITE_ROW) {
-    LibraryEntry e;
-    e.id = sqlite3_column_int64(q.s, 0);
-    e.hash = colText(q.s, 1);
-    e.title = colText(q.s, 2);
-    e.author = colText(q.s, 3);
-    e.added = sqlite3_column_int64(q.s, 4);
-    e.started = sqlite3_column_type(q.s, 5) != SQLITE_NULL;
-    e.progress = e.started ? sqlite3_column_double(q.s, 5) : 0;
-    e.series = colText(q.s, 6);
-    e.seriesIndex = sqlite3_column_double(q.s, 7);
-    e.path = bookFilePath(e.hash);
-    e.coverPath = coverFilePath(e.hash);
-    out.push_back(std::move(e));
-  }
+  while (sqlite3_step(q.s) == SQLITE_ROW) out.push_back(readLibraryEntry(*this, q.s));
   return out;
 }
 
@@ -453,19 +457,7 @@ std::optional<LibraryEntry> Store::libraryEntryByHash(const std::string& hash) {
   q.text(1, booksDir() + "/");
   q.text(2, hash);
   if (sqlite3_step(q.s) != SQLITE_ROW) return std::nullopt;
-  LibraryEntry e;
-  e.id = sqlite3_column_int64(q.s, 0);
-  e.hash = colText(q.s, 1);
-  e.title = colText(q.s, 2);
-  e.author = colText(q.s, 3);
-  e.added = sqlite3_column_int64(q.s, 4);
-  e.started = sqlite3_column_type(q.s, 5) != SQLITE_NULL;
-  e.progress = e.started ? sqlite3_column_double(q.s, 5) : 0;
-  e.series = colText(q.s, 6);
-  e.seriesIndex = sqlite3_column_double(q.s, 7);
-  e.path = bookFilePath(e.hash);
-  e.coverPath = coverFilePath(e.hash);
-  return e;
+  return readLibraryEntry(*this, q.s);
 }
 
 std::optional<int64_t> Store::addLibraryEntry(const std::string& hash, const std::string& title, const std::string& author,

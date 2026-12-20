@@ -1,5 +1,5 @@
 Name:           pagewren
-Version:        0.9.1
+Version:        0.9.2
 Release:        1%{?dist}
 Summary:        Lightweight e-book reader (EPUB, MOBI, AZW3) for Linux
 
@@ -96,6 +96,9 @@ fi
 %{_datadir}/pagewren/dictionaries/wordnet/
 
 %changelog
+* Sun Dec 20 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.9.2-1
+- 0.9.2 improves battery life by caching rendered pages, reusing draw buffers and font lookups, batching database writes, and stopping the hidden loading spinner, and trims unused helpers and duplication
+
 * Fri Dec 11 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.9.1-1
 - 0.9.1 fixes reopening the statistics dialog, locale-dependent decimal parsing, Escape in fullscreen, and engine/store edge cases
 

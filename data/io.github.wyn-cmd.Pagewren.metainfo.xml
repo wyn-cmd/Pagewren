@@ -51,6 +51,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.9.2" date="2026-12-20">
+      <description>
+        <p>0.9.2 reduces CPU and disk work while reading by caching rendered pages, reusing draw buffers and font lookups, batching database writes, and stopping the hidden loading spinner. It also removes unused functions and trims small duplication in core code.</p>
+      </description>
+    </release>
     <release version="0.9.1" date="2026-12-11">
       <description>
         <p>0.9.1 fixes reopening the statistics dialog, locale-dependent decimal parsing for series numbers and page jumps, Escape leaving fullscreen, and several engine and storage edge cases.</p>
