@@ -75,8 +75,6 @@ ThemeColors prefs_theme_colors_for(int theme) {
   }
 }
 
-ThemeColors prefs_theme_colors() { return prefs_theme_colors_for(g_prefs.theme); }
-
 bool prefs_animations_on() {
   if (g_prefs.turnStyle == ER_TURN_NONE) return false;
   gboolean on = TRUE;
