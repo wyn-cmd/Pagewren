@@ -269,8 +269,6 @@ void er_page_view_complete(ErPageView* v, gboolean commit) {
   if (v->begun) endTransition(v, v->animating ? v->commit : commit);
 }
 
-gboolean er_page_view_in_transition(ErPageView* v) { return v->begun; }
-
 void er_page_view_set_resize_callback(ErPageView* v, ErPageViewResize cb, gpointer data) {
   v->resizeCb = cb;
   v->resizeData = data;

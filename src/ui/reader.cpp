@@ -46,6 +46,7 @@ constexpr double kDragCommit = 0.35;    // progress at which letting go complete
 constexpr double kFlingSpeed = 500;     // scroll units per second at release that count as a fling
 constexpr gint64 kVelocityWindowUs = 120 * 1000;  // release speed is measured over this last stretch
 constexpr guint kHideSeconds = 3;       // controls hide after this long without activity
+constexpr guint kSaveDebounceSeconds = 2;  // batch reading position & stats writes while flipping pages
 constexpr int kColumnBase = 860;        // widest reading column (logical px) at the default text size
 constexpr int kColumnMin = 700;         // ... and the narrowest cap, for small text
 constexpr int kSpreadAutoWidth = 800;   // logical px: "Automatic" shows two pages at least this wide ...
@@ -138,8 +139,15 @@ struct Reader : std::enable_shared_from_this<Reader> {
   std::set<int> markPages;
   bool updatingBm = false;
   bool tocData = false;
-  GtkWidget *loading = nullptr, *errorPage = nullptr;
+  GtkWidget *loading = nullptr, *loadingSpinner = nullptr, *errorPage = nullptr;
   AdwWindowTitle* title = nullptr;
+
+  // Cached clean rendered page (without overlays/ribbons) to avoid re-rasterizing on selection/overlay updates.
+  GBytes* baseBytes = nullptr;
+  int baseW = 0, baseH = 0, baseStride = 0;
+  int basePageNum = -1;
+  bool baseValid = false;
+  Want baseWant;
 
   bool closed = false, busy = false, opened = false;
   int scale = 1;
@@ -150,6 +158,45 @@ struct Reader : std::enable_shared_from_this<Reader> {
   // ---- reading statistics ----
   std::optional<int64_t> session;                    // the current sitting in the store
   std::chrono::steady_clock::time_point lastChange;  // when the page last changed (set on first open)
+  int pendingSeconds = 0, pendingPages = 0;
+  std::string pendingPos;
+  double pendingProgress = 0;
+  bool stateDirty = false, readingDirty = false, markedFinished = false;
+  guint saveTimer = 0;
+
+  void flushPersistence() {
+    if (saveTimer) {
+      g_source_remove(saveTimer);
+      saveTimer = 0;
+    }
+    if (!store) return;
+    if (readingDirty) {
+      session = store->recordReading(session, key, std::time(nullptr), pendingSeconds, pendingPages);
+      pendingSeconds = 0;
+      pendingPages = 0;
+      readingDirty = false;
+    }
+    if (stateDirty) {
+      store->saveBookState(key, {pendingPos, pendingProgress});
+      if (!markedFinished && pendingProgress >= kFinishedFraction) {
+        if (store->markFinished(key, std::time(nullptr))) markedFinished = true;
+      }
+      stateDirty = false;
+    }
+  }
+
+  static gboolean saveTimerCb(gpointer data) {
+    Reader* r = static_cast<Reader*>(data);
+    r->saveTimer = 0;
+    if (!r->closed) r->flushPersistence();
+    return G_SOURCE_REMOVE;
+  }
+
+  void scheduleFlush() {
+    if (!store || closed || saveTimer) return;
+    saveTimer = g_timeout_add_seconds(kSaveDebounceSeconds, saveTimerCb, this);
+  }
+
   // Records a page change: the pages read (0 for a backward move or a jump), and the time since the last
   // change when that gap was not a pause. A pause starts a new session.
   void noteReading(int pages) {
@@ -157,13 +204,21 @@ struct Reader : std::enable_shared_from_this<Reader> {
     auto now = std::chrono::steady_clock::now();
     double gap = std::chrono::duration<double>(now - lastChange).count();
     int seconds = 0;
-    if (gap <= kPauseSeconds) seconds = static_cast<int>(std::lround(gap));
-    else session.reset();
+    if (gap <= kPauseSeconds) {
+      seconds = static_cast<int>(std::lround(gap));
+    } else {
+      if (readingDirty) flushPersistence();  // commit the previous sitting before starting a new one
+      session.reset();
+    }
     lastChange = now;
-    session = store->recordReading(session, key, std::time(nullptr), seconds, pages);
+    pendingSeconds += seconds;
+    pendingPages += pages;
+    readingDirty = true;
+    scheduleFlush();
   }
   Want want, applied;
   guint resizeTimer = 0, spinnerTimer = 0, hideTimer = 0;
+  gint64 lastActivityUs = 0;
   bool overHeader = false;
   bool spreadNow = false;  // the layout we want: two facing pages
   int areaW = 0;           // page widget width, logical px
@@ -181,9 +236,10 @@ struct Reader : std::enable_shared_from_this<Reader> {
   void saveState() {
     if (!store || !opened) return;
     int pages = engine.pageCount();
-    double progress = pages > 1 ? double(engine.currentPage()) / (pages - 1) : 0;
-    store->saveBookState(key, {engine.position(), progress});
-    if (progress >= kFinishedFraction) store->markFinished(key, std::time(nullptr));
+    pendingProgress = pages > 1 ? double(engine.currentPage()) / (pages - 1) : 0;
+    pendingPos = engine.position();
+    stateDirty = true;
+    scheduleFlush();
   }
 
   // Pages in view: one, or two facing pages in a spread (the layout in effect, not the one wanted).
@@ -239,26 +295,61 @@ struct Reader : std::enable_shared_from_this<Reader> {
     return spreadNow ? 2 * one : one;
   }
 
-  // Renders the current page into a texture. dir != 0 animates the change (forward or back) when
-  // animations are on; dir == 0 just shows the page.
+  bool hasVisibleHighlights() {
+    for (size_t i = 0; i < hls.size(); ++i)
+      if (onVisiblePages(i)) return true;
+    return false;
+  }
+
+  void invalidateBasePage() {
+    baseValid = false;
+    basePageNum = -1;
+    g_clear_pointer(&baseBytes, g_bytes_unref);
+  }
+
+  // Renders the current page into a texture, reusing the cached clean base page when only overlays/ribbon changed.
   GdkTexture* renderTexture() {
-    engine.render(page);
-    paintOverlays();
+    int cur = engine.currentPage();
+    if (!baseValid || !baseBytes || basePageNum != cur || baseWant != applied) {
+      engine.render(page);
+      g_clear_pointer(&baseBytes, g_bytes_unref);
+      auto* vec = new std::vector<uint8_t>(std::move(page.pixels));
+      baseBytes = g_bytes_new_with_free_func(vec->data(), vec->size(), [](gpointer p) {
+        delete static_cast<std::vector<uint8_t>*>(p);
+      }, vec);
+      baseW = page.width;
+      baseH = page.height;
+      baseStride = page.stride;
+      basePageNum = cur;
+      baseWant = applied;
+      baseValid = true;
+    }
     updatePageLabel();
+    bool needRibbon = false;
     for (int i = 0; i < visiblePages(); ++i)
-      if (markPages.count(engine.currentPage() + i)) drawRibbon(i);
-    GBytes* bytes = g_bytes_new(page.pixels.data(), page.pixels.size());
-    GdkTexture* t = gdk_memory_texture_new(page.width, page.height, GDK_MEMORY_B8G8R8X8, bytes, page.stride);
+      if (markPages.count(cur + i)) { needRibbon = true; break; }
+    bool needOverlays = hasVisibleHighlights() || pending || findHit || editingHl;
+    if (!needRibbon && !needOverlays) {
+      return gdk_memory_texture_new(baseW, baseH, GDK_MEMORY_B8G8R8X8, baseBytes, baseStride);
+    }
+    gsize size = 0;
+    const void* src = g_bytes_get_data(baseBytes, &size);
+    uint8_t* buf = static_cast<uint8_t*>(g_malloc(size));
+    std::memcpy(buf, src, size);
+    paintOverlays(buf, baseW, baseH, baseStride);
+    for (int i = 0; i < visiblePages(); ++i)
+      if (markPages.count(cur + i)) drawRibbon(buf, baseW, baseH, baseStride, i);
+    GBytes* bytes = g_bytes_new_take(buf, size);
+    GdkTexture* t = gdk_memory_texture_new(baseW, baseH, GDK_MEMORY_B8G8R8X8, bytes, baseStride);
     g_bytes_unref(bytes);
     return t;
   }
 
   // A bookmark ribbon in the top-right corner of a page, drawn into the page image so it turns with the page.
-  void drawRibbon(int pageIndex) {
-    cairo_surface_t* s = cairo_image_surface_create_for_data(page.pixels.data(), CAIRO_FORMAT_RGB24, page.width,
-                                                             page.height, page.stride);
+  void drawRibbon(uint8_t* pixels, int width, int height, int stride, int pageIndex) {
+    cairo_surface_t* s = cairo_image_surface_create_for_data(pixels, CAIRO_FORMAT_RGB24, width, height, stride);
     cairo_t* cr = cairo_create(s);
-    double k = scale, w = 26 * k, h = 46 * k, x = (pageIndex + 1) * (page.width / visiblePages()) - 44 * k;
+    double k = scale, w = 26 * k, h = 46 * k, x = (pageIndex + 1) * (width / visiblePages()) - 44 * k;
     cairo_move_to(cr, x, 0);
     cairo_line_to(cr, x + w, 0);
     cairo_line_to(cr, x + w, h);
@@ -302,10 +393,9 @@ struct Reader : std::enable_shared_from_this<Reader> {
   }
 
   // Tints the highlights and the pending selection into the page image, under the bookmark ribbon.
-  void paintOverlays() {
+  void paintOverlays(uint8_t* pixels, int width, int height, int stride) {
     if (hls.empty() && !pending && !findHit && !editingHl) return;
-    cairo_surface_t* s = cairo_image_surface_create_for_data(page.pixels.data(), CAIRO_FORMAT_RGB24, page.width,
-                                                             page.height, page.stride);
+    cairo_surface_t* s = cairo_image_surface_create_for_data(pixels, CAIRO_FORMAT_RGB24, width, height, stride);
     cairo_t* cr = cairo_create(s);
     for (size_t i = 0; i < hls.size(); ++i) {
       if (!onVisiblePages(i) || hls[i].id == editingHl) continue;  // an edited highlight is painted as its preview
@@ -666,17 +756,28 @@ struct Reader : std::enable_shared_from_this<Reader> {
 
   // ---- controls (header bar) that hide while reading ----
   void armHide() {
+    lastActivityUs = g_get_monotonic_time();
     if (pageButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(pageButton))) return;  // the jump box is open
     if (themeButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(themeButton))) return;  // the theme popover is open
-    if (hideTimer) g_source_remove(hideTimer);
-    hideTimer = g_timeout_add_seconds(kHideSeconds, hideCb, this);
+    if (!hideTimer) hideTimer = g_timeout_add_seconds(kHideSeconds, hideCb, this);
   }
   static gboolean hideCb(gpointer data) {
     Reader* r = static_cast<Reader*>(data);
     r->hideTimer = 0;
     if (r->closed) return G_SOURCE_REMOVE;
-    if (r->overHeader) r->armHide();
-    else adw_toolbar_view_set_reveal_top_bars(ADW_TOOLBAR_VIEW(r->toolbar), FALSE);
+    if (r->overHeader || (r->pageButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(r->pageButton))) ||
+        (r->themeButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(r->themeButton)))) {
+      r->armHide();
+      return G_SOURCE_REMOVE;
+    }
+    gint64 elapsedUs = g_get_monotonic_time() - r->lastActivityUs;
+    gint64 limitUs = static_cast<gint64>(kHideSeconds) * G_USEC_PER_SEC;
+    if (elapsedUs < limitUs) {
+      guint remain = static_cast<guint>(std::max<gint64>(1, (limitUs - elapsedUs + G_USEC_PER_SEC - 1) / G_USEC_PER_SEC));
+      r->hideTimer = g_timeout_add_seconds(remain, hideCb, r);
+    } else {
+      adw_toolbar_view_set_reveal_top_bars(ADW_TOOLBAR_VIEW(r->toolbar), FALSE);
+    }
     return G_SOURCE_REMOVE;
   }
   bool controlsShown() const { return adw_toolbar_view_get_reveal_top_bars(ADW_TOOLBAR_VIEW(toolbar)); }
@@ -888,8 +989,10 @@ struct Reader : std::enable_shared_from_this<Reader> {
   void setBusyUi(bool on, const char* text) {
     if (on) {
       adw_status_page_set_title(ADW_STATUS_PAGE(loading), text);
+      if (loadingSpinner) gtk_spinner_set_spinning(GTK_SPINNER(loadingSpinner), TRUE);
       gtk_widget_set_visible(loading, TRUE);
     } else {
+      if (loadingSpinner) gtk_spinner_set_spinning(GTK_SPINNER(loadingSpinner), FALSE);
       gtk_widget_set_visible(loading, FALSE);
     }
   }
@@ -981,6 +1084,7 @@ void jobDone(GObject*, GAsyncResult*, gpointer data) {
     gtk_window_set_title(GTK_WINDOW(r->window), t.c_str());
   }
   r->applied = j->want;
+  r->invalidateBasePage();
   r->tocBuilt = false;  // page numbers in the TOC belong to the old layout
   r->tocData = false;
   if (r->want != r->applied) { r->pump(); return; }
@@ -1577,7 +1681,9 @@ void longPressCb(GtkGestureLongPress*, double x, double y, gpointer data) {
 
 void windowDestroyed(GtkWidget*, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
+  r->flushPersistence();
   r->closed = true;
+  r->invalidateBasePage();
   auto it = g_windows.find(r->key);
   if (it != g_windows.end() && it->second == r->window) g_windows.erase(it);
   if (g_windows.empty() && g_libraryHidden) {
@@ -1590,16 +1696,17 @@ void windowDestroyed(GtkWidget*, gpointer data) {
   if (r->copiedTimer) { g_source_remove(r->copiedTimer); r->copiedTimer = 0; }
 }
 
-GtkWidget* centeredStatus(const char* icon, const char* title, const char* desc, bool spinner) {
+GtkWidget* centeredStatus(const char* icon, const char* title, const char* desc, GtkWidget** spinnerOut = nullptr) {
   GtkWidget* p = adw_status_page_new();
   if (icon) adw_status_page_set_icon_name(ADW_STATUS_PAGE(p), icon);
   adw_status_page_set_title(ADW_STATUS_PAGE(p), title);
   if (desc) adw_status_page_set_description(ADW_STATUS_PAGE(p), desc);
-  if (spinner) {
+  if (spinnerOut) {
     GtkWidget* sp = gtk_spinner_new();
     gtk_widget_set_size_request(sp, 32, 32);
-    gtk_spinner_set_spinning(GTK_SPINNER(sp), TRUE);
+    gtk_spinner_set_spinning(GTK_SPINNER(sp), FALSE);
     adw_status_page_set_child(ADW_STATUS_PAGE(p), sp);
+    *spinnerOut = sp;
   }
   gtk_widget_add_css_class(p, "background");
   return p;
@@ -1647,9 +1754,9 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   er_page_view_set_resize_callback(r->view, resizeCb, r.get());
   er_page_view_set_width_callback(r->view, widthCb, r.get());
 
-  r->loading = centeredStatus(nullptr, "Opening…", nullptr, true);
+  r->loading = centeredStatus(nullptr, "Opening…", nullptr, &r->loadingSpinner);
   r->errorPage = centeredStatus("dialog-error-symbolic", "Could not open this book",
-                                "The file may be damaged, DRM-protected or not a supported book.", false);
+                                "The file may be damaged, DRM-protected or not a supported book.");
   gtk_widget_set_visible(r->errorPage, FALSE);
   GtkWidget* overlay = gtk_overlay_new();
   gtk_overlay_set_child(GTK_OVERLAY(overlay), r->area);
