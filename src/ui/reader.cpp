@@ -150,7 +150,8 @@ struct Reader : std::enable_shared_from_this<Reader> {
   Want baseWant;
 
   bool closed = false, busy = false, opened = false;
-  int scale = 1;
+  double scale = 1;           // device pixels per logical pixel, may be fractional
+  int columnW = 0, columnH = 0;  // page column, logical px, as last reported by the page widget
   int fontIdx = 4;
   int themeOverride = -1;  // this book's theme (a PrefTheme value), or -1 to follow the app setting
   int effectiveTheme() const { return themeOverride >= 0 ? themeOverride : prefs().theme; }
@@ -384,7 +385,8 @@ struct Reader : std::enable_shared_from_this<Reader> {
   }
 
   GdkRectangle widgetRect(const er::Rect& r) const {
-    return {r.x / scale + er_page_view_column_x(view), r.y / scale, std::max(1, r.w / scale), std::max(1, r.h / scale)};
+    return {int(r.x / scale) + er_page_view_column_x(view), int(r.y / scale), std::max(1, int(r.w / scale)),
+            std::max(1, int(r.h / scale))};
   }
 
   bool onVisiblePages(size_t i) {
@@ -671,7 +673,7 @@ struct Reader : std::enable_shared_from_this<Reader> {
     EditHandles h = editHandles();
     int px, py;
     toPagePx(x, y, px, py);
-    const int reach = 18 * scale;  // a finger-sized target around each handle
+    const int reach = int(18 * scale);  // a finger-sized target around each handle
     if (h.start && distance(px, h.sx) <= reach && distance(py, h.sy) <= reach) return -1;
     if (h.end && distance(px, h.ex) <= reach && distance(py, h.ey) <= reach) return 1;
     return 0;
@@ -732,8 +734,8 @@ struct Reader : std::enable_shared_from_this<Reader> {
     Want n;
     n.w = w;
     n.h = h;
-    n.font = kFontLadder[fontIdx] * scale;
-    n.margin = prefs().margin * scale;
+    n.font = int(std::lround(kFontLadder[fontIdx] * scale));
+    n.margin = int(std::lround(prefs().margin * scale));
     n.family = prefs_font_family(prefs().fontChoice);
     n.spacing = prefs().lineSpacing;
     n.justify = prefs().justify;
@@ -765,7 +767,8 @@ struct Reader : std::enable_shared_from_this<Reader> {
     Reader* r = static_cast<Reader*>(data);
     r->hideTimer = 0;
     if (r->closed) return G_SOURCE_REMOVE;
-    if (r->overHeader || (r->pageButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(r->pageButton))) ||
+    if (r->overHeader) return G_SOURCE_REMOVE;  // no timer while the pointer rests there: "leave" arms it again
+    if ((r->pageButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(r->pageButton))) ||
         (r->themeButton && gtk_menu_button_get_active(GTK_MENU_BUTTON(r->themeButton)))) {
       r->armHide();
       return G_SOURCE_REMOVE;
@@ -1422,8 +1425,10 @@ void widthCb(int width, gpointer data) {
 
 void resizeCb(int w, int h, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
-  r->scale = gtk_widget_get_scale_factor(r->area);
-  r->want = r->makeWant(w * r->scale, h * r->scale);
+  r->columnW = w;
+  r->columnH = h;
+  r->scale = er_page_view_scale(r->view);
+  r->want = r->makeWant(int(std::lround(w * r->scale)), int(std::lround(h * r->scale)));
   if (!r->opened && !r->busy) {
     r->pump();  // first open: no reason to wait
     return;
@@ -1431,6 +1436,27 @@ void resizeCb(int w, int h, gpointer data) {
   // Re-layout is whole-book work: wait until the user stops dragging the window edge.
   if (r->resizeTimer) g_source_remove(r->resizeTimer);
   r->resizeTimer = g_timeout_add(kResizeDebounceMs, resizeTimerCb, r);
+}
+
+// The window moved to a screen with another scale, or the compositor has just told us the real one. The
+// logical size may be the same, so no resize is reported.
+void scaleChanged(GdkSurface*, GParamSpec*, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  if (r->closed || r->columnW <= 0 || er_page_view_scale(r->view) == r->scale) return;
+  resizeCb(r->columnW, r->columnH, r);
+}
+
+void windowRealized(GtkWidget* w, gpointer) {
+  GdkSurface* s = gtk_native_get_surface(GTK_NATIVE(w));
+#if GTK_CHECK_VERSION(4, 12, 0)
+  const char* signal = "notify::scale";
+#else
+  const char* signal = "notify::scale-factor";
+#endif
+  g_signal_connect_object(s, signal, G_CALLBACK(+[](GdkSurface* surface, GParamSpec* p, gpointer win) {
+    auto* sp = static_cast<std::shared_ptr<Reader>*>(g_object_get_data(G_OBJECT(win), "reader"));
+    if (sp) scaleChanged(surface, p, sp->get());
+  }), w, G_CONNECT_DEFAULT);
 }
 
 // ---- input ----
@@ -1679,6 +1705,19 @@ void longPressCb(GtkGestureLongPress*, double x, double y, gpointer data) {
   r->openPending();
 }
 
+gboolean windowCloseRequest(GtkWindow* w, gpointer data) {
+  Reader* r = static_cast<Reader*>(data);
+  if (r->store && !gtk_window_is_fullscreen(w) && !gtk_window_is_maximized(w)) {
+    int width = gtk_widget_get_width(GTK_WIDGET(w));
+    int height = gtk_widget_get_height(GTK_WIDGET(w));
+    if (width >= 320 && height >= 240) {
+      r->store->setIntSetting("window_width", width);
+      r->store->setIntSetting("window_height", height);
+    }
+  }
+  return FALSE;
+}
+
 void windowDestroyed(GtkWidget*, gpointer data) {
   Reader* r = static_cast<Reader*>(data);
   r->flushPersistence();
@@ -1742,7 +1781,13 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   }
 
   r->window = adw_application_window_new(gapp);
-  gtk_window_set_default_size(GTK_WINDOW(r->window), kSpreadMinWidth, 700);  // just wide enough for two pages
+  int defaultW = prefs().pageLayout == 2 ? kSpreadMinWidth * 2 : kSpreadMinWidth;
+  int defaultH = 700;
+  if (store) {
+    if (auto w = store->intSetting("window_width"); w && *w >= 320) defaultW = *w;
+    if (auto h = store->intSetting("window_height"); h && *h >= 240) defaultH = *h;
+  }
+  gtk_window_set_default_size(GTK_WINDOW(r->window), defaultW, defaultH);
   gtk_window_set_title(GTK_WINDOW(r->window), "Pagewren");
 
   // Page area, with "opening" and "error" pages laid over it. The area stays mapped so it gets
@@ -2072,7 +2117,9 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   // The window owns a reference to the reader; a running layout job holds another.
   g_object_set_data_full(G_OBJECT(r->window), "reader", new std::shared_ptr<Reader>(r),
                          [](gpointer p) { delete static_cast<std::shared_ptr<Reader>*>(p); });
+  g_signal_connect(r->window, "close-request", G_CALLBACK(windowCloseRequest), r.get());
   g_signal_connect(r->window, "destroy", G_CALLBACK(windowDestroyed), r.get());
+  g_signal_connect(r->window, "realize", G_CALLBACK(windowRealized), nullptr);
 
   g_windows[r->key] = r->window;
   gtk_window_present(GTK_WINDOW(r->window));

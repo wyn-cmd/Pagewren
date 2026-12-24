@@ -96,6 +96,27 @@ void reportSize(ErPageView* v, int width, int height) {
   if (v->resizeCb) v->resizeCb(cw, height, v->resizeData);
 }
 
+// How far to move a point of the widget (logical px) so it sits on a whole device pixel of the window.
+// Without this a fractional scale can put the page between pixels, which blurs the text.
+graphene_point_t snapDelta(GtkWidget* w, float x, float y, double scale) {
+  graphene_point_t none = GRAPHENE_POINT_INIT(0, 0);
+  GtkNative* native = gtk_widget_get_native(w);
+  if (!native || scale == std::floor(scale)) return none;
+  graphene_point_t in = GRAPHENE_POINT_INIT(x, y), out;
+  if (!gtk_widget_compute_point(w, GTK_WIDGET(native), &in, &out)) return none;
+  double sx = 0, sy = 0;
+  gtk_native_get_surface_transform(native, &sx, &sy);
+  double dx = (out.x + sx) * scale, dy = (out.y + sy) * scale;
+  return GRAPHENE_POINT_INIT(float((std::round(dx) - dx) / scale), float((std::round(dy) - dy) / scale));
+}
+
+// The length a texture side covers: its own pixels one to one, unless it was made for another size
+// (while the window is being resized), when it is stretched to fit.
+float textureSpan(int texels, float span, double scale) {
+  float exact = float(texels / scale);
+  return std::fabs(exact - span) < 1 ? exact : span;
+}
+
 void snapshot(GtkWidget* w, GtkSnapshot* s) {
   ErPageView* v = ER_PAGE_VIEW(w);
   float fullW = gtk_widget_get_width(w), H = gtk_widget_get_height(w);
@@ -103,12 +124,18 @@ void snapshot(GtkWidget* w, GtkSnapshot* s) {
   // The page is a column, centred and no wider than maxColumn; the rest of the widget is background.
   float W = float(columnWidth(v, int(fullW)));
   float x0 = float(int((fullW - W) / 2));
-  if (W < fullW) {
-    graphene_rect_t all = GRAPHENE_RECT_INIT(0, 0, fullW, H);
+  double scale = er_page_view_scale(v);
+  graphene_point_t snap = snapDelta(w, x0, 0, scale);
+  if (GdkTexture* t = v->cur ? v->cur : v->other) {
+    W = textureSpan(gdk_texture_get_width(t), W, scale);
+    H = textureSpan(gdk_texture_get_height(t), H, scale);
+  }
+  if (W < fullW || scale != std::floor(scale)) {  // at a fractional scale the page can stop a part-pixel short
+    graphene_rect_t all = GRAPHENE_RECT_INIT(0, 0, fullW, float(gtk_widget_get_height(w)));
     gtk_snapshot_append_color(s, &v->bg, &all);
   }
   gtk_snapshot_save(s);
-  gtk_snapshot_translate(s, pt(x0, 0));
+  gtk_snapshot_translate(s, pt(x0 + snap.x, snap.y));
   graphene_rect_t r = GRAPHENE_RECT_INIT(0, 0, W, H);
   if (!v->other) {
     if (v->cur) gtk_snapshot_append_texture(s, v->cur, &r);
@@ -292,6 +319,15 @@ void er_page_view_set_max_column(ErPageView* v, int width) {
 int er_page_view_column_x(ErPageView* v) {
   int fullW = gtk_widget_get_width(GTK_WIDGET(v));
   return int((fullW - columnWidth(v, fullW)) / 2);
+}
+
+double er_page_view_scale(ErPageView* v) {
+#if GTK_CHECK_VERSION(4, 12, 0)
+  GtkNative* native = gtk_widget_get_native(GTK_WIDGET(v));
+  GdkSurface* surface = native ? gtk_native_get_surface(native) : nullptr;
+  if (surface) return gdk_surface_get_scale(surface);
+#endif
+  return gtk_widget_get_scale_factor(GTK_WIDGET(v));
 }
 
 void er_page_view_set_background(ErPageView* v, unsigned rgb) {
