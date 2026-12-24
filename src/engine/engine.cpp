@@ -2,6 +2,9 @@
 #include "engine.h"
 
 #include <fontconfig/fontconfig.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <unistd.h>
 
 #include <algorithm>
@@ -92,8 +95,6 @@ std::recursive_mutex& crMutex() {
   static std::recursive_mutex m;
   return m;
 }
-#define ER_LOCK std::lock_guard<std::recursive_mutex> er_lock(crMutex())
-
 std::string readFile(const std::string& path) {
   std::ifstream in(path, std::ios::binary);
   std::ostringstream ss;
@@ -185,9 +186,66 @@ constexpr int kWideMinWidth = 900;     // natural size of an image that counts a
 constexpr int kWideMinHeight = 400;
 constexpr double kWideAspect = 1.3;    // ... and its width over height
 
+namespace {
+
+// What of an Engine must be destroyed under the lock. `wide` points into the document, so it goes first.
+struct Retired {
+  std::unique_ptr<LVDocView> view;
+  std::vector<WideImage> wide;
+};
+
+std::mutex& retiredMutex() {
+  static std::mutex m;
+  return m;
+}
+
+// Documents whose Engine was destroyed but which are not yet freed. The list itself is never freed, so nothing
+// in it is torn down after crengine's font manager at exit.
+std::vector<std::unique_ptr<Retired>>& retired() {
+  static auto* list = new std::vector<std::unique_ptr<Retired>>;
+  return *list;
+}
+
+// Frees the retired documents if the crengine lock can be had without waiting.
+void reapRetired() {
+  bool freed = false;
+  for (;;) {
+    {
+      std::lock_guard<std::mutex> g(retiredMutex());
+      if (retired().empty()) break;
+    }
+    // Whoever holds the lock calls here again on releasing it.
+    std::unique_lock<std::recursive_mutex> cr(crMutex(), std::try_to_lock);
+    if (!cr.owns_lock()) break;
+    std::vector<std::unique_ptr<Retired>> dead;
+    {
+      std::lock_guard<std::mutex> g(retiredMutex());
+      dead.swap(retired());
+    }
+    dead.clear();
+    freed = true;
+  }
+#ifdef __GLIBC__
+  if (freed) malloc_trim(0);  // a closed book leaves megabytes that glibc would otherwise keep
+#else
+  (void)freed;
+#endif
+}
+
+// Holds the crengine lock for one call, then frees what was retired meanwhile.
+struct CrLock {
+  CrLock() { crMutex().lock(); }
+  ~CrLock() {
+    crMutex().unlock();
+    reapRetired();
+  }
+};
+#define ER_LOCK CrLock er_lock
+
+}  // namespace
+
 struct Engine::Impl {
   std::unique_ptr<LVDocView> view;
-  std::unique_ptr<LVColorDrawBuf> drawBuf;
   int w = 0, h = 0;
   EngineSettings cur;
   std::string baseCss, face;
@@ -213,6 +271,27 @@ struct Engine::Impl {
     if (!n || !n->isElement()) return;
     if (n->getNodeName() == lString32("img")) out.push_back(n);
     for (int i = 0, c = n->getChildCount(); i < c; ++i) collectImages(n->getChildNode(i), out);
+  }
+
+  static bool hasVisibleText(ldomNode* n) {
+    if (!n) return false;
+    if (n->isText()) {
+      lString32 t = n->getText();
+      for (int i = 0; i < t.length(); ++i) {
+        lChar32 c = t[i];
+        if (c != ' ' && c != '\n' && c != '\r' && c != '\t' && c != 0x00A0) return true;
+      }
+      return false;
+    }
+    if (!n->isElement()) return false;
+    lString32 name = n->getNodeName();
+    if (name == lString32("erfill") || name == lString32("head") || name == lString32("title") ||
+        name == lString32("style") || name == lString32("stylesheet") || name == lString32("description") ||
+        name == lString32("script"))
+      return false;
+    for (int i = 0, c = n->getChildCount(); i < c; ++i)
+      if (hasVisibleText(n->getChildNode(i))) return true;
+    return false;
   }
 
   // Finds the wide images once and gives each its filler elements.
@@ -281,7 +360,19 @@ struct Engine::Impl {
 };
 
 Engine::Engine() : impl_(new Impl) {}
-Engine::~Engine() = default;
+// Destroying a view touches crengine's shared state, so it needs the lock. Closing a window must not wait for
+// another book's layout, so the document is queued and freed by whoever can take the lock.
+Engine::~Engine() {
+  if (!impl_->view) return;
+  auto dead = std::make_unique<Retired>();
+  dead->view = std::move(impl_->view);
+  dead->wide = std::move(impl_->wide);
+  {
+    std::lock_guard<std::mutex> g(retiredMutex());
+    retired().push_back(std::move(dead));
+  }
+  reapRetired();
+}
 
 bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s) {
   ER_LOCK;
@@ -316,6 +407,14 @@ bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s
   std::string resolved = cbzResolve(path);
   if (resolved == path) resolved = kf8Resolve(path);
   if (!view->LoadDocument(resolved.c_str())) return false;
+  // For image-only books (comics and CBZ), let images scale up smoothly to fill the page instead of
+  // capping inline images to the font size. Text books keep the default so inline icons stay small.
+  if (!Impl::hasVisibleText(view->getDocument()->getRootNode())) {
+    view->propApply(lString8(PROP_IMG_SCALING_ZOOMIN_INLINE_MODE), lString32(U"2"));
+    view->propApply(lString8(PROP_IMG_SCALING_ZOOMIN_INLINE_SCALE), lString32(U"3"));
+    view->propApply(lString8(PROP_IMG_SCALING_ZOOMIN_BLOCK_MODE), lString32(U"2"));
+    view->propApply(lString8(PROP_IMG_SCALING_ZOOMIN_BLOCK_SCALE), lString32(U"3"));
+  }
   impl_->view = std::move(view);
   impl_->baseCss = std::move(css);
   impl_->face = std::move(face);
@@ -410,24 +509,21 @@ bool Engine::prevPage() {
   return impl_->view->getCurPage() != before;
 }
 
-static void copyDrawBuf(LVColorDrawBuf& buf, int w, int h, PageImage& out) {
+// Sizes `out` for a w x h page. crengine draws straight into it, so no second buffer is kept per book.
+static void sizeImage(PageImage& out, int w, int h) {
   out.width = w;
   out.height = h;
   out.stride = w * 4;
   out.pixels.resize(static_cast<size_t>(out.stride) * h);
-  for (int y = 0; y < h; ++y)
-    std::copy_n(buf.GetScanLine(y), out.stride, out.pixels.data() + static_cast<size_t>(y) * out.stride);
 }
 
 void Engine::render(PageImage& out) {
   ER_LOCK;
   if (!impl_->view || impl_->w <= 0 || impl_->h <= 0) return;
   impl_->ensureLayout();
-  if (!impl_->drawBuf || impl_->drawBuf->GetWidth() != impl_->w || impl_->drawBuf->GetHeight() != impl_->h) {
-    impl_->drawBuf = std::make_unique<LVColorDrawBuf>(impl_->w, impl_->h, 32);
-    impl_->drawBuf->setSmoothScalingImages(true);  // smooth resampling instead of nearest-neighbor
-  }
-  LVColorDrawBuf& buf = *impl_->drawBuf;
+  sizeImage(out, impl_->w, impl_->h);
+  LVColorDrawBuf buf(impl_->w, impl_->h, out.pixels.data(), 32);
+  buf.setSmoothScalingImages(true);  // smooth resampling instead of nearest-neighbor
   impl_->view->Draw(buf, false);
   if (const WideImage* wi = impl_->wideAt(impl_->view->getCurPage(true))) {
     // A spread-wide image: replace the two pages with the image, fitted inside the margins.
@@ -460,7 +556,6 @@ void Engine::render(PageImage& out) {
     }
     buf.FillRect(mid - thick / 2, 0, mid - thick / 2 + thick, impl_->h, mix(0.28));
   }
-  copyDrawBuf(buf, impl_->w, impl_->h, out);
 }
 
 std::string Engine::position() {
@@ -788,11 +883,11 @@ bool Engine::readInfo(const std::string& path, int thumbW, int thumbH, BookInfo&
   double k = std::min(double(thumbW) / iw, double(thumbH) / ih);
   if (k > 1) k = 1;  // never upscale
   int w = std::max(1, int(iw * k)), h = std::max(1, int(ih * k));
-  LVColorDrawBuf buf(w, h, 32);
+  sizeImage(out.cover, w, h);
+  LVColorDrawBuf buf(w, h, out.cover.pixels.data(), 32);
   buf.setSmoothScalingImages(true);
   buf.Clear(0xFFFFFF);
   buf.Draw(img, 0, 0, w, h, true);
-  copyDrawBuf(buf, w, h, out.cover);
   out.hasCover = true;
   return true;
 }

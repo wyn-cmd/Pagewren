@@ -36,9 +36,11 @@ std::string lowerAscii(std::string s) {
   return s;
 }
 
-bool hasCbzExtension(const std::string& path) {
-  std::string ext = lowerAscii(std::filesystem::path(path).extension().string());
-  return ext == ".cbz";
+bool hasZipMagic(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  char magic[4];
+  return in.read(magic, sizeof magic) && magic[0] == 'P' && magic[1] == 'K' &&
+         magic[2] == 0x03 && magic[3] == 0x04;
 }
 
 bool imageKindFromExt(const std::string& name, detail::ImageKind& out) {
@@ -98,7 +100,8 @@ struct ZipEntry {
   detail::ImageKind kind{};
 };
 
-std::vector<ZipEntry> listImageEntries(std::ifstream& in, uint64_t fileSize) {
+std::vector<ZipEntry> listImageEntries(std::ifstream& in, uint64_t fileSize, bool* isEpub = nullptr) {
+  if (isEpub) *isEpub = false;
   if (fileSize < 22) throw Fail("file is too small to be a CBZ archive");
   uint64_t scanLen = std::min(fileSize, kEocdScanMax);
   uint64_t scanOff = fileSize - scanLen;
@@ -144,6 +147,11 @@ std::vector<ZipEntry> listImageEntries(std::ifstream& in, uint64_t fileSize) {
     if (pos + nameLen + extraLen + commentLen > cd.size()) throw Fail("truncated ZIP directory entry");
     std::string name(cd.data() + pos, nameLen);
     pos += nameLen + extraLen + commentLen;
+
+    if (lowerAscii(name) == "meta-inf/container.xml") {
+      if (isEpub) *isEpub = true;
+      return {};
+    }
 
     detail::ImageKind kind{};
     if (isIgnoredZipPath(name) || !imageKindFromExt(name, kind)) continue;
@@ -327,8 +335,18 @@ bool cbzToEpub(const std::string& srcPath, const std::string& dstEpub, std::stri
 }
 
 std::string cbzResolve(const std::string& srcPath) {
-  if (!hasCbzExtension(srcPath)) return srcPath;
+  if (!hasZipMagic(srcPath)) return srcPath;
   try {
+    // Check archive contents rather than filename so library copies (<hash>.epub) are also recognized.
+    std::ifstream in(srcPath, std::ios::binary | std::ios::ate);
+    if (!in) return srcPath;
+    auto endPos = in.tellg();
+    if (endPos < 22) return srcPath;
+    bool isEpub = false;
+    auto entries = listImageEntries(in, static_cast<uint64_t>(endPos), &isEpub);
+    if (isEpub || entries.empty()) return srcPath;
+    in.close();
+
     uint64_t hash = 0, size = 0;
     if (!detail::hashFile(srcPath, hash, size)) return srcPath;
     std::filesystem::path dir = detail::resolveCacheDir("cbz");
