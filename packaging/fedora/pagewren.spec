@@ -1,5 +1,5 @@
 Name:           pagewren
-Version:        0.9.2
+Version:        0.9.3
 Release:        1%{?dist}
 Summary:        Lightweight e-book reader (EPUB, MOBI, AZW3) for Linux
 
@@ -96,6 +96,9 @@ fi
 %{_datadir}/pagewren/dictionaries/wordnet/
 
 %changelog
+* Fri Dec 25 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.9.3-1
+- 0.9.3 adds CBZ support, fixes two-page spreads for image-based EPUBs, enables smooth image scaling, remembers the last reader window size, widens the default two-page window, and adds fractional scaling support
+
 * Sun Dec 20 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.9.2-1
 - 0.9.2 improves battery life by caching rendered pages, reusing draw buffers and font lookups, batching database writes, and stopping the hidden loading spinner, and trims unused helpers and duplication
 

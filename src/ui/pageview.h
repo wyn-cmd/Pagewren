@@ -37,6 +37,9 @@ void er_page_view_set_max_column(ErPageView* v, int width);
 // Left edge of the column in widget coordinates (logical px): subtract it from a pointer x to get a
 // position in the page image.
 int er_page_view_column_x(ErPageView* v);
+// Device pixels per logical pixel, fractional where the desktop scales by a fraction (1.25, not 2).
+// Page textures are rendered at this scale so each texel lands on one screen pixel.
+double er_page_view_scale(ErPageView* v);
 // Colour of the space beside the column.
 void er_page_view_set_background(ErPageView* v, unsigned rgb);
 

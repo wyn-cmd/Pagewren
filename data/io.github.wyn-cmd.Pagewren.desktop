@@ -2,12 +2,12 @@
 Type=Application
 Name=Pagewren
 GenericName=E-book Reader
-Comment=Read EPUB, MOBI and AZW3 books
+Comment=Read EPUB, MOBI, AZW3 and CBZ books
 Exec=pagewren --add %U
 Icon=io.github.wyn-cmd.Pagewren
 Terminal=false
 Categories=Office;Viewer;
-Keywords=epub;mobi;azw3;kindle;ebook;book;reader;library;
-MimeType=application/epub+zip;application/x-mobipocket-ebook;application/vnd.amazon.mobi8-ebook;application/vnd.amazon.ebook;
+Keywords=epub;mobi;azw3;cbz;comic;kindle;ebook;book;reader;library;
+MimeType=application/epub+zip;application/x-mobipocket-ebook;application/vnd.amazon.mobi8-ebook;application/vnd.amazon.ebook;application/vnd.comicbook+zip;application/x-cbz;
 StartupNotify=true
 StartupWMClass=io.github.wyn-cmd.Pagewren

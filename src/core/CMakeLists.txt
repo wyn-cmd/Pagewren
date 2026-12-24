@@ -4,7 +4,7 @@ pkg_check_modules(SQLITE REQUIRED IMPORTED_TARGET sqlite3)
 
 find_package(ZLIB REQUIRED)
 
-add_library(er_core STATIC version.cpp store.cpp dict.cpp kf8.cpp update.cpp export.cpp)
+add_library(er_core STATIC version.cpp store.cpp dict.cpp kf8.cpp cbz.cpp update.cpp export.cpp)
 # The version comes from project(), so a release bump cannot leave a stale string behind.
 target_compile_definitions(er_core PRIVATE ER_VERSION="${PROJECT_VERSION}")
 target_include_directories(er_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -35,3 +35,8 @@ add_executable(er-kf8-test kf8_test.cpp)
 target_link_libraries(er-kf8-test PRIVATE er_core)
 target_compile_options(er-kf8-test PRIVATE -Wall -Wextra)
 add_test(NAME kf8 COMMAND er-kf8-test)
+
+add_executable(er-cbz-test cbz_test.cpp)
+target_link_libraries(er-cbz-test PRIVATE er_core ZLIB::ZLIB)
+target_compile_options(er-cbz-test PRIVATE -Wall -Wextra)
+add_test(NAME cbz COMMAND er-cbz-test)
