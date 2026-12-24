@@ -15,6 +15,7 @@
 #include <set>
 #include <sstream>
 
+#include "cbz.h"
 #include "kf8.h"
 #include "lvdocview.h"  // crengine: private to this layer
 #include "hyphman.h"
@@ -149,7 +150,7 @@ std::string styleSheetFor(const std::string& base, const EngineSettings& s, cons
   // Filler pages around a spread-wide image (see settleWide) exist only in a spread.
   css += "\nerfill { display: none; }\n";
   if (s.spread) {
-    css += "\nbody::before { content: \"\\00A0\"; display: block; page-break-after: always; }\n";
+    css += "\nDocFragment:first-of-type > body::before { content: \"\\00A0\"; display: block; page-break-after: always; }\n";
     css += "img.er-wide { display: block; page-break-before: always; page-break-after: always; }\n";
     css += "erfill.post, erfill.pre-on { display: block; page-break-before: always; page-break-after: always; }\n";
   }
@@ -311,8 +312,10 @@ bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s
   if (css.empty()) std::fprintf(stderr, "engine: warning: epub.css not found in %s\n", cssDir.c_str());
   view->setStyleSheet(lString8(styleSheetFor(css, stored, face).c_str()));
   view->Resize(w, h);
-  // A KF8 book (AZW3) is converted to a cached EPUB first; anything else is opened as it is.
-  if (!view->LoadDocument(kf8Resolve(path).c_str())) return false;
+  // CBZ comics and KF8 books (AZW3) are converted to cached EPUBs first; anything else opens as it is.
+  std::string resolved = cbzResolve(path);
+  if (resolved == path) resolved = kf8Resolve(path);
+  if (!view->LoadDocument(resolved.c_str())) return false;
   impl_->view = std::move(view);
   impl_->baseCss = std::move(css);
   impl_->face = std::move(face);
@@ -420,8 +423,10 @@ void Engine::render(PageImage& out) {
   ER_LOCK;
   if (!impl_->view || impl_->w <= 0 || impl_->h <= 0) return;
   impl_->ensureLayout();
-  if (!impl_->drawBuf || impl_->drawBuf->GetWidth() != impl_->w || impl_->drawBuf->GetHeight() != impl_->h)
+  if (!impl_->drawBuf || impl_->drawBuf->GetWidth() != impl_->w || impl_->drawBuf->GetHeight() != impl_->h) {
     impl_->drawBuf = std::make_unique<LVColorDrawBuf>(impl_->w, impl_->h, 32);
+    impl_->drawBuf->setSmoothScalingImages(true);  // smooth resampling instead of nearest-neighbor
+  }
   LVColorDrawBuf& buf = *impl_->drawBuf;
   impl_->view->Draw(buf, false);
   if (const WideImage* wi = impl_->wideAt(impl_->view->getCurPage(true))) {
@@ -784,6 +789,7 @@ bool Engine::readInfo(const std::string& path, int thumbW, int thumbH, BookInfo&
   if (k > 1) k = 1;  // never upscale
   int w = std::max(1, int(iw * k)), h = std::max(1, int(ih * k));
   LVColorDrawBuf buf(w, h, 32);
+  buf.setSmoothScalingImages(true);
   buf.Clear(0xFFFFFF);
   buf.Draw(img, 0, 0, w, h, true);
   copyDrawBuf(buf, w, h, out.cover);

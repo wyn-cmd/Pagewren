@@ -326,7 +326,7 @@ void importWorker(GTask* task, gpointer, gpointer data, GCancellable*) {
   if (!er::Engine::readInfo(dest, kThumbW, kThumbH, info)) {
     std::error_code ignore;
     if (j->copied) std::filesystem::remove(dest, ignore);
-    j->error = "it is not a readable book (it may be damaged, DRM-protected or an unsupported AZW3)";
+    j->error = "it is not a readable book (it may be damaged, DRM-protected or an unsupported format)";
     g_task_return_boolean(task, TRUE);
     return;
   }
@@ -817,9 +817,10 @@ void chooseFiles(Library* lib) {
   GtkFileDialog* dlg = gtk_file_dialog_new();
   gtk_file_dialog_set_title(dlg, "Add Books");
   GtkFileFilter* filter = gtk_file_filter_new();
-  gtk_file_filter_set_name(filter, "E-books (EPUB, MOBI, AZW3)");
-  for (const char* pat : {"*.epub", "*.mobi", "*.azw", "*.azw3", "*.prc"}) gtk_file_filter_add_pattern(filter, pat);
-  for (const char* mt : {"application/epub+zip", "application/x-mobipocket-ebook", "application/vnd.amazon.mobi8-ebook", "application/vnd.amazon.ebook"})
+  gtk_file_filter_set_name(filter, "E-books and comics (EPUB, MOBI, AZW3, CBZ)");
+  for (const char* pat : {"*.epub", "*.mobi", "*.azw", "*.azw3", "*.prc", "*.cbz"}) gtk_file_filter_add_pattern(filter, pat);
+  for (const char* mt : {"application/epub+zip", "application/x-mobipocket-ebook", "application/vnd.amazon.mobi8-ebook",
+                         "application/vnd.amazon.ebook", "application/vnd.comicbook+zip", "application/x-cbz"})
     gtk_file_filter_add_mime_type(filter, mt);
   GListStore* filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
   g_list_store_append(filters, filter);
@@ -881,7 +882,7 @@ GtkWidget* addButtonPage(Library* lib) {
   GtkWidget* page = adw_status_page_new();
   adw_status_page_set_icon_name(ADW_STATUS_PAGE(page), "folder-documents-symbolic");
   adw_status_page_set_title(ADW_STATUS_PAGE(page), "Your library is empty");
-  adw_status_page_set_description(ADW_STATUS_PAGE(page), "Add EPUB, MOBI or AZW3 books to start reading. You can also drop files here.");
+  adw_status_page_set_description(ADW_STATUS_PAGE(page), "Add EPUB, MOBI, AZW3 or CBZ files to start reading. You can also drop files here.");
   GtkWidget* b = gtk_button_new_with_label("Add Books…");
   gtk_widget_add_css_class(b, "suggested-action");
   gtk_widget_add_css_class(b, "pill");
