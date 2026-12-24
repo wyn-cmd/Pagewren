@@ -373,3 +373,11 @@ Limits:
 - A highlight spanning a wide-image spread, and links on one, are not handled (selection is already off there).
 - Edited details are lost if the book is removed and added again. A collection of type "set" is shown as a series, because crengine does not tell them apart, and only the first `belongs-to-collection` is used.
 - The fullscreen change re-flows the book (the page size changes).
+
+## 32. Unreleased: fractional scaling and header timer (2026-12-23)
+
+- Pages render at the window's exact scale (`gdk_surface_get_scale`, GTK 4.12 or later; older GTK keeps the whole-number scale). At 125 percent a page has 39 percent of the pixels it had before, when it was drawn at 200 percent and scaled down. The page widget places the texture on whole device pixels, so text is not resampled. A scale change with the window open re-flows the book.
+- The header no longer re-arms its hide timer every 3 seconds while the pointer rests on it. The pointer leaving the header arms it.
+- Checked in a headless mutter at 100 and 125 percent: texture size equals device size, the page origin is on a whole pixel, and no timer is armed while hovering.
+
+Limit: text sharpness, selection and highlight handles at a fractional scale have not been viewed in the real window.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "kf8.h"
+#include "epub_util.h"
 
 #include <zlib.h>
 
@@ -315,19 +316,7 @@ uint32_t b32(const std::string& s) {
   return v;
 }
 
-std::string xmlEscape(const std::string& s) {
-  std::string o;
-  for (char c : s) {
-    switch (c) {
-      case '&': o += "&amp;"; break;
-      case '<': o += "&lt;"; break;
-      case '>': o += "&gt;"; break;
-      case '"': o += "&quot;"; break;
-      default: o += c;
-    }
-  }
-  return o;
-}
+using detail::xmlEscape;
 
 std::string pad(unsigned n, int w) {
   char b[32];
@@ -335,49 +324,10 @@ std::string pad(unsigned n, int w) {
   return b;
 }
 
-struct ImageKind { const char* ext; const char* mime; };
-bool imageKind(const std::string& r, ImageKind& k) {
-  if (r.size() > 3 && uint8_t(r[0]) == 0xFF && uint8_t(r[1]) == 0xD8) { k = {"jpg", "image/jpeg"}; return true; }
-  if (r.compare(0, 4, "\x89PNG") == 0) { k = {"png", "image/png"}; return true; }
-  if (r.compare(0, 4, "GIF8") == 0) { k = {"gif", "image/gif"}; return true; }
-  if (r.compare(0, 2, "BM") == 0 && r.size() > 14) { k = {"bmp", "image/bmp"}; return true; }
-  return false;
-}
+using detail::ImageKind;
+bool imageKind(const std::string& r, ImageKind& k) { return detail::detectImageKind(r, k); }
 
-// ---------------------------------------------------------------- zip (stored) writer
-struct ZipOut {
-  std::string buf;
-  struct Rec { std::string name; uint32_t crc, size, off; };
-  std::vector<Rec> recs;
-  static void le16(std::string& s, uint32_t v) { s.push_back(char(v)); s.push_back(char(v >> 8)); }
-  static void le32(std::string& s, uint32_t v) { le16(s, v & 0xFFFF); le16(s, v >> 16); }
-  void add(const std::string& name, const std::string& data) {
-    uint32_t crc = uint32_t(crc32(0, reinterpret_cast<const Bytef*>(data.data()), uInt(data.size())));
-    recs.push_back({name, crc, uint32_t(data.size()), uint32_t(buf.size())});
-    le32(buf, 0x04034B50);
-    le16(buf, 20); le16(buf, 0x0800); le16(buf, 0); le16(buf, 0); le16(buf, 0x21);
-    le32(buf, crc); le32(buf, uint32_t(data.size())); le32(buf, uint32_t(data.size()));
-    le16(buf, uint32_t(name.size())); le16(buf, 0);
-    buf += name;
-    buf += data;
-  }
-  std::string finish() {
-    uint32_t cdOff = uint32_t(buf.size());
-    for (const Rec& r : recs) {
-      le32(buf, 0x02014B50);
-      le16(buf, 20); le16(buf, 20); le16(buf, 0x0800); le16(buf, 0); le16(buf, 0); le16(buf, 0x21);
-      le32(buf, r.crc); le32(buf, r.size); le32(buf, r.size);
-      le16(buf, uint32_t(r.name.size())); le16(buf, 0); le16(buf, 0); le16(buf, 0); le16(buf, 0);
-      le32(buf, 0); le32(buf, r.off);
-      buf += r.name;
-    }
-    uint32_t cdSize = uint32_t(buf.size()) - cdOff;
-    le32(buf, 0x06054B50);
-    le16(buf, 0); le16(buf, 0); le16(buf, uint32_t(recs.size())); le16(buf, uint32_t(recs.size()));
-    le32(buf, cdSize); le32(buf, cdOff); le16(buf, 0);
-    return buf;
-  }
-};
+using detail::ZipOut;
 
 // ---------------------------------------------------------------- the converter
 struct Converter {
@@ -732,10 +682,7 @@ bool readAll(const std::string& path, std::string& out) {
   return true;
 }
 
-uint64_t fnv(const std::string& s, uint64_t h = 1469598103934665603ULL) {
-  for (unsigned char c : s) { h ^= c; h *= 1099511628211ULL; }
-  return h;
-}
+uint64_t fnv(const std::string& s, uint64_t h = 1469598103934665603ULL) { return detail::fnv1a(s, h); }
 
 std::string convertBytes(const std::string& bytes) {
   Pdb pdb;
@@ -748,23 +695,7 @@ std::string convertBytes(const std::string& bytes) {
 }  // namespace
 
 static void writeFileAtomically(const std::string& dst, const std::string& bytes, const std::string& errMsg) {
-  static std::atomic<uint64_t> seq{0};
-  std::string part = dst + ".part" + std::to_string(::getpid()) + "-" + std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
-  std::error_code ec;
-  {
-    std::ofstream out(part, std::ios::binary | std::ios::trunc);
-    out.write(bytes.data(), std::streamsize(bytes.size()));
-    out.flush();
-    if (!out) {
-      std::filesystem::remove(part, ec);
-      throw Fail(errMsg);
-    }
-  }
-  std::filesystem::rename(part, dst, ec);
-  if (ec) {
-    std::filesystem::remove(part, ec);
-    throw Fail(errMsg);
-  }
+  if (!detail::writeFileAtomically(dst, bytes)) throw Fail(errMsg);
 }
 
 bool kf8ToEpub(const std::string& srcPath, const std::string& dstEpub, std::string* error) {
@@ -797,19 +728,9 @@ std::string kf8Resolve(const std::string& srcPath) {
     } catch (const Fail&) {
       return srcPath;
     }
-    const char* xdg = std::getenv("XDG_CACHE_HOME");
-    const char* home = std::getenv("HOME");
     std::error_code ec;
-    std::filesystem::path dir;
-    if (xdg && *xdg) {
-      dir = std::filesystem::path(xdg) / "pagewren/kf8";
-    } else if (home && *home) {
-      dir = std::filesystem::path(home) / ".cache/pagewren/kf8";
-    } else {
-      auto tmp = std::filesystem::temp_directory_path(ec);
-      if (ec) return srcPath;
-      dir = tmp / ("pagewren-kf8-" + std::to_string(::getuid()));
-    }
+    std::filesystem::path dir = detail::resolveCacheDir("kf8");
+    if (dir.empty()) return srcPath;
     char name[48];
     std::snprintf(name, sizeof name, "%016llx-%zu-v%d.epub", (unsigned long long)fnv(pdb.d, fnv("pagewren")), pdb.d.size(), kConverterVersion);
     std::filesystem::path dst = dir / name;

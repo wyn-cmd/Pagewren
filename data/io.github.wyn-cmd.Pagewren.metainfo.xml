@@ -6,7 +6,7 @@
   <project_license>GPL-3.0-or-later</project_license>
 
   <name>Pagewren</name>
-  <summary>Read EPUB, MOBI and AZW3 books</summary>
+  <summary>Read EPUB, MOBI, AZW3 and CBZ books</summary>
 
   <description>
     <p>
@@ -40,6 +40,8 @@
     <mediatype>application/epub+zip</mediatype>
     <mediatype>application/x-mobipocket-ebook</mediatype>
     <mediatype>application/vnd.amazon.mobi8-ebook</mediatype>
+    <mediatype>application/vnd.comicbook+zip</mediatype>
+    <mediatype>application/x-cbz</mediatype>
     <mediatype>application/vnd.amazon.ebook</mediatype>
   </provides>
 
@@ -51,6 +53,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.9.3" date="2026-12-25">
+      <description>
+        <p>0.9.3 adds CBZ comic book support, fixes two-page spreads for image-based EPUBs so pages appear on both sides, enables smooth full-resolution image scaling, remembers the last reader window size, opens two-page mode wider by default, and renders at fractional window scales.</p>
+      </description>
+    </release>
     <release version="0.9.2" date="2026-12-20">
       <description>
         <p>0.9.2 reduces CPU and disk work while reading by caching rendered pages, reusing draw buffers and font lookups, batching database writes, and stopping the hidden loading spinner. It also removes unused functions and trims small duplication in core code.</p>
