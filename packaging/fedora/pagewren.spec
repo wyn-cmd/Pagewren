@@ -1,5 +1,5 @@
 Name:           pagewren
-Version:        0.9.3
+Version:        0.9.4
 Release:        1%{?dist}
 Summary:        Lightweight e-book reader (EPUB, MOBI, AZW3) for Linux
 
@@ -96,6 +96,9 @@ fi
 %{_datadir}/pagewren/dictionaries/wordnet/
 
 %changelog
+* Fri Dec 25 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.9.4-1
+- 0.9.4 lowers memory use by drawing pages straight into the page image, fixes a crash when two threads used the layout engine at once, limits open books to 12 so the engine cannot run out of document slots, and recognizes comic archives by their contents so library copies open correctly
+
 * Fri Dec 25 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.9.3-1
 - 0.9.3 adds CBZ support, fixes two-page spreads for image-based EPUBs, enables smooth image scaling, remembers the last reader window size, widens the default two-page window, and adds fractional scaling support
 

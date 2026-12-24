@@ -1,3 +1,11 @@
+pagewren (0.9.4-1) unstable; urgency=medium
+
+  * 0.9.4 lowers memory use by drawing pages straight into the page image,
+    fixes a crash when two threads used the layout engine at once, limits
+    open books to 12, and recognizes comic archives by their contents.
+
+ -- Pagewren contributors <wyn-cmd@users.noreply.github.com>  Fri, 25 Dec 2026 00:00:00 +0000
+
 pagewren (0.9.3-1) unstable; urgency=medium
 
   * 0.9.3 adds CBZ support, fixes two-page spreads for image-based EPUBs,
