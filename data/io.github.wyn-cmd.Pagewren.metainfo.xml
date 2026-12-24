@@ -53,6 +53,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.9.4" date="2026-12-25">
+      <description>
+        <p>0.9.4 lowers memory use by drawing pages straight into the page image, fixes a crash when two threads used the layout engine at once, limits open books to 12 so the engine cannot run out of document slots, and recognizes comic archives by their contents so library copies open correctly.</p>
+      </description>
+    </release>
     <release version="0.9.3" date="2026-12-25">
       <description>
         <p>0.9.3 adds CBZ comic book support, fixes two-page spreads for image-based EPUBs so pages appear on both sides, enables smooth full-resolution image scaling, remembers the last reader window size, opens two-page mode wider by default, and renders at fractional window scales.</p>

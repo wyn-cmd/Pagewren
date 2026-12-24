@@ -381,3 +381,12 @@ Limits:
 - Checked in a headless mutter at 100 and 125 percent: texture size equals device size, the page origin is on a whole pixel, and no timer is armed while hovering.
 
 Limit: text sharpness, selection and highlight handles at a fractional scale have not been viewed in the real window.
+
+## 33. 0.9.4: memory use and two crashes (2026-12-25)
+
+- crengine draws straight into the page image, so an open book no longer keeps a second width x height x 4 byte buffer. Rendered pages were pixel-identical to before in the combinations compared (text, comic and wide-image books, one page and spread, light and dark).
+- Closing a book never waits for the crengine lock. Its document is queued and freed by whoever can take the lock, followed by `malloc_trim` on glibc.
+- Fixed a segfault when two threads used crengine at once: an `Engine` was destroyed without the lock.
+- At most 12 books can be open. crengine has 16 document slots and parsing borrows several; in testing, 13 books held open crashed while others were imported and loaded. Further books are still added to the library, and one message says why they did not open.
+
+Limit: the message and closing a window have not been tried in the real window.

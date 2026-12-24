@@ -4,6 +4,7 @@
 #include "reader.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -93,7 +94,15 @@ struct Want {
   }
 };
 
+// crengine has 16 document slots and parsing a book borrows several, so more open books than this crash it.
+constexpr int kMaxOpenBooks = 12;
+// Readers alive, including a closed one still finishing its layout: each holds a document.
+std::atomic<int> g_openReaders{0};
+
 struct Reader : std::enable_shared_from_this<Reader> {
+  Reader() { ++g_openReaders; }
+  ~Reader() { --g_openReaders; }
+
   er::Engine engine;
   er::PageImage page;
   er::Store* store = nullptr;
@@ -1760,6 +1769,18 @@ void reader_window_close(const std::string& path) {
   if (it != g_windows.end()) gtk_window_destroy(GTK_WINDOW(it->second));
 }
 
+// One message however many books were refused at once.
+static void showTooManyBooks() {
+  static bool showing = false;
+  if (showing || g_windows.empty()) return;
+  showing = true;
+  std::string body = std::to_string(kMaxOpenBooks) + " books are open, the most Pagewren can show at once. Close one to open another.";
+  AdwDialog* d = adw_alert_dialog_new("Too many books open", body.c_str());
+  adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "ok", "OK", nullptr);
+  g_signal_connect(d, "closed", G_CALLBACK(+[](AdwDialog*, gpointer) { showing = false; }), nullptr);
+  adw_dialog_present(d, g_windows.begin()->second);
+}
+
 GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er::Store* store) {
   std::error_code ec;
   auto canon = std::filesystem::canonical(path, ec);
@@ -1767,6 +1788,10 @@ GtkWidget* reader_window_open(GtkApplication* gapp, const std::string& path, er:
   if (auto it = g_windows.find(key); it != g_windows.end()) {
     gtk_window_present(GTK_WINDOW(it->second));
     return it->second;
+  }
+  if (g_openReaders >= kMaxOpenBooks) {
+    showTooManyBooks();
+    return nullptr;
   }
   auto r = std::make_shared<Reader>();
   r->store = store;

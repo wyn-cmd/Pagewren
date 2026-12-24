@@ -114,6 +114,16 @@ int main() {
 
   // Non-CBZ paths pass straight through cbzResolve.
   CHECK(er::cbzResolve((dir / "book.epub").string()) == (dir / "book.epub").string());
+  // Real EPUBs (ZIPs containing META-INF/container.xml) also pass straight through.
+  fs::path realEpub = dir / "real.epub";
+  {
+    er::detail::ZipOut z;
+    z.add("mimetype", "application/epub+zip");
+    z.add("META-INF/container.xml", "<container/>");
+    z.add("OEBPS/cover.png", makeFakePng(9));
+    CHECK(er::detail::writeFileAtomically(realEpub.string(), z.finish()));
+  }
+  CHECK(er::cbzResolve(realEpub.string()) == realEpub.string());
 
   // Missing file fails cleanly.
   std::string err;
@@ -148,11 +158,16 @@ int main() {
   CHECK(pos1 != std::string::npos && pos2 != std::string::npos && pos10 != std::string::npos);
   CHECK(pos1 < pos2 && pos2 < pos10);
 
-  // cbzResolve caches inside XDG_CACHE_HOME.
+  // cbzResolve caches inside XDG_CACHE_HOME, even when the copy has an .epub extension (library copy).
   setenv("XDG_CACHE_HOME", (dir / "cache").string().c_str(), 1);
   std::string r1 = er::cbzResolve(cbz.string());
   std::string r2 = er::cbzResolve(cbz.string());
   CHECK(r1 != cbz.string() && r1 == r2 && fs::exists(r1));
+  fs::path renamed = dir / "deadbeef.epub";
+  fs::copy_file(cbz, renamed, fs::copy_options::overwrite_existing, ec);
+  CHECK(!ec);
+  std::string r3 = er::cbzResolve(renamed.string());
+  CHECK(r3 == r1);
 
   fs::remove_all(dir, ec);
   std::puts("cbz ok");

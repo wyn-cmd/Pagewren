@@ -332,7 +332,7 @@ void importWorker(GTask* task, gpointer, gpointer data, GCancellable*) {
   }
   if (info.hasCover) writePng(info.cover, store.coverFilePath(j->hash));
   j->title = tidy(info.title);
-  if (j->title.empty()) j->title = std::filesystem::path(j->src).stem().string();
+  if (j->title.empty() || j->title == j->hash) j->title = std::filesystem::path(j->src).stem().string();
   j->author = tidy(info.author);
   j->series = tidy(info.series);
   j->seriesIndex = info.seriesIndex;
