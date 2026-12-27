@@ -45,7 +45,7 @@ set_tests_properties(links PROPERTIES FIXTURES_REQUIRED links_epub)
 add_executable(er-series-test series_test.cpp)
 target_link_libraries(er-series-test PRIVATE er_engine)
 target_compile_options(er-series-test PRIVATE -Wall -Wextra)
-foreach(fixture series3 collection plain)
+foreach(fixture series3 collection plain nospine)
   add_test(NAME series.${fixture}.fixture
            COMMAND ${CMAKE_COMMAND} -E tar cf ${CMAKE_CURRENT_BINARY_DIR}/${fixture}-fixture.epub --format=zip -- mimetype META-INF OEBPS
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/${fixture}-epub)
@@ -59,6 +59,13 @@ add_test(NAME series.collection COMMAND er-series-test ${CMAKE_CURRENT_BINARY_DI
 set_tests_properties(series.collection PROPERTIES FIXTURES_REQUIRED series_collection)
 add_test(NAME series.none COMMAND er-series-test ${CMAKE_CURRENT_BINARY_DIR}/plain-fixture.epub "" 0)
 set_tests_properties(series.none PROPERTIES FIXTURES_REQUIRED series_plain)
+
+# readInfo's metadata-only load against a full open, on a good book and on one with an empty spine.
+add_executable(er-info-test info_test.cpp)
+target_link_libraries(er-info-test PRIVATE er_engine)
+target_compile_options(er-info-test PRIVATE -Wall -Wextra)
+add_test(NAME info COMMAND er-info-test ${CMAKE_CURRENT_BINARY_DIR}/links-fixture.epub ${CMAKE_CURRENT_BINARY_DIR}/nospine-fixture.epub)
+set_tests_properties(info PROPERTIES FIXTURES_REQUIRED "links_epub;series_nospine")
 
 add_executable(er-define define.cpp)
 target_link_libraries(er-define PRIVATE er_core)

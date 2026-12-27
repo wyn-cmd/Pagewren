@@ -4,10 +4,7 @@
 #
 #   make-stardict.py <WordNet dict directory> <output directory>
 #
-# Writes wordnet.ifo, wordnet.idx, wordnet.dict.dz (dictzip) and wordnet.syn. Entries are plain text
-# (sametypesequence=m): one block per part of speech, one numbered line per sense with its synonyms and
-# gloss. The WordNet exception lists (noun.exc, verb.exc, adj.exc, adv.exc) become .syn entries, so
-# "mice" finds "mouse". WordNet is (c) 2006 Princeton University; see LICENSE in this directory.
+# Writes wordnet.ifo, wordnet.idx, wordnet.dict.dz (dictzip) and wordnet.syn. Entries are plain text with sametypesequence=m, one block per part of speech, and one numbered line per sense with its synonyms and gloss. The WordNet exception lists (noun.exc, verb.exc, adj.exc, adv.exc) become .syn entries, so "mice" finds "mouse". WordNet is (c) 2006 Princeton University, see LICENSE in this directory.
 import os
 import struct
 import sys
@@ -15,7 +12,7 @@ import zlib
 
 USAGE = "make-stardict.py <WordNet dict directory> <output directory>"
 POS = [("noun", "n"), ("verb", "v"), ("adj", "a"), ("adv", "r")]
-CHUNK = 58315  # the dictzip default: 64 KiB less deflate overhead
+CHUNK = 58315  # the dictzip default of 64 KiB less deflate overhead
 
 
 def read_data(path):
@@ -68,13 +65,13 @@ def read_exc(path):
 
 
 def sort_key(word):
-    # StarDict order: case-insensitive ASCII first, then byte order.
+    # StarDict order is case-insensitive ASCII first, then byte order.
     b = word.encode("utf-8")
     return (b.lower(), b)
 
 
 def dictzip(data, path):
-    # Writes data as a dictzip file: gzip with a chunk table in the extra field, so readers can seek.
+    # Writes data as a dictzip file, which is gzip with a chunk table in the extra field so readers can seek.
     chunks = []
     comp = zlib.compressobj(9, zlib.DEFLATED, -15)
     for i in range(0, len(data), CHUNK):

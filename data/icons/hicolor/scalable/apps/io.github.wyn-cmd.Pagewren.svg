@@ -1,17 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 512 512">
+  <title>Pagewren</title>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#faf5ea"/>
-      <stop offset="1" stop-color="#e6dac3"/>
-    </linearGradient>
+    <linearGradient id="c" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a08a60"/><stop offset="1" stop-color="#5f5035"/></linearGradient>
+    <linearGradient id="l" gradientUnits="userSpaceOnUse" x1="110" y1="100" x2="410" y2="410"><stop offset="0" stop-color="#fffdf8"/><stop offset="1" stop-color="#fffdf8"/></linearGradient>
   </defs>
-  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#bg)"/>
-  <g transform="translate(0 5)">
-  <path d="M64 35c-9-5-19-7-29-7v56c10 0 20 2 29 7 9-5 19-7 29-7V28c-10 0-20 2-29 7z"
-        fill="#fffdf8" stroke="#6b5b3e" stroke-width="3" stroke-linejoin="round"/>
-  <path d="M64 35v56" stroke="#6b5b3e" stroke-width="3"/>
-  <path d="M44 45c6 .5 10 1.5 14 3M44 55c6 .5 10 1.5 14 3M44 65c6 .5 10 1.5 14 3M84 45c-6 .5-10 1.5-14 3M84 55c-6 .5-10 1.5-14 3M84 65c-6 .5-10 1.5-14 3"
-        fill="none" stroke="#a89673" stroke-width="2.5" stroke-linecap="round"/>
-  </g>
+  <rect x="32" y="32" width="448" height="448" rx="112" fill="url(#c)"/>
+  <g fill="none" stroke="url(#l)" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"><path d="M216 164C184 148 146 141 100 142V368C160 366 216 378 256 410"/><path d="M256 410V196C290 148 346 114 412 104V318C346 328 290 362 256 410Z"/></g>
 </svg>
