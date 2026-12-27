@@ -256,6 +256,7 @@ struct Engine::Impl {
   std::string baseCss, face;
   bool stale = true;  // layout out of date (new document or new viewport)
   bool scanned = false;  // wide images found and their filler elements inserted
+  bool imageOnly = false;
   std::vector<WideImage> wide;
 
   void ensureLayout() {
@@ -415,7 +416,9 @@ bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s
   if (!view->LoadDocument(resolved.c_str())) return false;
   // For image-only books (comics and CBZ), let images scale up smoothly to fill the page instead of
   // capping inline images to the font size. Text books keep the default so inline icons stay small.
-  if (!Impl::hasVisibleText(view->getDocument()->getRootNode())) {
+  bool imageOnly = !Impl::hasVisibleText(view->getDocument()->getRootNode());
+  if (imageOnly) {
+    view->setPageMargins(lvRect(0, 0, 0, 0));
     view->propApply(lString8(PROP_IMG_SCALING_ZOOMIN_INLINE_MODE), lString32(U"2"));
     view->propApply(lString8(PROP_IMG_SCALING_ZOOMIN_INLINE_SCALE), lString32(U"3"));
     view->propApply(lString8(PROP_IMG_SCALING_ZOOMIN_BLOCK_MODE), lString32(U"2"));
@@ -429,6 +432,7 @@ bool Engine::open(const std::string& path, int w, int h, const EngineSettings& s
   impl_->cur = stored;
   impl_->stale = true;
   impl_->scanned = false;
+  impl_->imageOnly = imageOnly;
   impl_->wide.clear();
   return true;
 }
@@ -468,7 +472,9 @@ void Engine::apply(int w, int h, const EngineSettings& s) {
   }
   if (s.spread != c.spread) I.view->setVisiblePageCount(s.spread ? 2 : 1, false);
   if (s.fontSizePx != c.fontSizePx) I.view->setFontSize(s.fontSizePx);
-  if (s.marginPx != c.marginPx) I.view->setPageMargins(lvRect(s.marginPx, s.marginPx, s.marginPx, s.marginPx));
+  int effMargin = I.imageOnly ? 0 : s.marginPx;
+  int curMargin = I.imageOnly ? 0 : c.marginPx;
+  if (effMargin != curMargin) I.view->setPageMargins(lvRect(effMargin, effMargin, effMargin, effMargin));
   if (s.lineSpacingPct != c.lineSpacingPct) I.view->setDefaultInterlineSpace(s.lineSpacingPct);
   if (stored.justify != c.justify || stored.spread != c.spread || stored.forceFont != c.forceFont ||
       stored.fontFamily != c.fontFamily || stored.textColor != c.textColor ||
@@ -922,21 +928,41 @@ bool Engine::readInfo(const std::string& path, int thumbW, int thumbH, BookInfo&
   out.series = e.series();
   out.seriesIndex = out.series.empty() ? 0 : e.seriesIndex();
   LVStreamRef stream = e.impl_->view->getCoverPageImageStream();
-  if (stream.isNull() || thumbW <= 0 || thumbH <= 0) return true;
-  LVImageSourceRef img = LVCreateStreamCopyImageSource(stream);
-  if (img.isNull()) return true;
-  int iw = img->GetWidth(), ih = img->GetHeight();
-  if (iw <= 0 || ih <= 0) return true;  // undecodable cover: the book is still fine
-  double k = std::min(double(thumbW) / iw, double(thumbH) / ih);
-  if (k > 1) k = 1;  // never upscale
-  int w = std::max(1, int(iw * k)), h = std::max(1, int(ih * k));
-  sizeImage(out.cover, w, h);
-  LVColorDrawBuf buf(w, h, out.cover.pixels.data(), 32);
-  buf.setSmoothScalingImages(true);
-  buf.Clear(0xFFFFFF);
-  buf.Draw(img, 0, 0, w, h, true);
-  out.hasCover = true;
+  if (thumbW <= 0 || thumbH <= 0) return true;
+  if (!stream.isNull()) {
+    LVImageSourceRef img = LVCreateStreamCopyImageSource(stream);
+    if (!img.isNull()) {
+      int iw = img->GetWidth(), ih = img->GetHeight();
+      if (iw > 0 && ih > 0) {
+        double k = std::min(double(thumbW) / iw, double(thumbH) / ih);
+        if (k > 1) k = 1;  // never upscale
+        int w = std::max(1, int(iw * k)), h = std::max(1, int(ih * k));
+        sizeImage(out.cover, w, h);
+        LVColorDrawBuf buf(w, h, out.cover.pixels.data(), 32);
+        buf.setSmoothScalingImages(true);
+        buf.Clear(0xFFFFFF);
+        buf.Draw(img, 0, 0, w, h, true);
+        out.hasCover = true;
+        return true;
+      }
+    }
+  }
+  // Fallback for image-only books and CBZ archives whose metadata stream did not expose a cover image.
+  if (e.open(path, thumbW, thumbH)) {
+    EngineSettings cs;
+    cs.marginPx = 0;
+    e.apply(thumbW, thumbH, cs);
+    if (e.isImageOnly()) {
+      e.render(out.cover);
+      out.hasCover = !out.cover.pixels.empty();
+    }
+  }
   return true;
+}
+
+bool Engine::isImageOnly() const {
+  ER_LOCK;
+  return impl_->imageOnly;
 }
 
 std::string Engine::title() const {

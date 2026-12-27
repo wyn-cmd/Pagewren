@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Pagewren (Cuttlefish)
+Comment=Read EPUB, MOBI, AZW3 and CBZ books with the Cutefish UI
+Exec=pagewren-cuttlefish %f
+Icon=io.github.wyn-cmd.Pagewren
+Terminal=false
+Type=Application
+Categories=Office;Viewer;
+MimeType=application/epub+zip;application/x-mobipocket-ebook;application/vnd.amazon.mobi8-ebook;application/vnd.comicbook+zip;application/x-cbz;application/vnd.amazon.ebook;
+StartupNotify=true

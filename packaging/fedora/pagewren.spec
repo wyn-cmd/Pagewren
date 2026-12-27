@@ -1,5 +1,5 @@
 Name:           pagewren
-Version:        0.9.5
+Version:        0.9.6
 Release:        1%{?dist}
 Summary:        Lightweight e-book reader (EPUB, MOBI, AZW3) for Linux
 
@@ -96,6 +96,9 @@ fi
 %{_datadir}/pagewren/dictionaries/wordnet/
 
 %changelog
+* Mon Dec 28 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.9.6-1
+- 0.9.6 separates the project into GTK4 and Cuttlefish editions sharing the same core and rendering engine, adds a native Cutefish UI frontend with full library and reader features, renders comics and image-only books borderless with aspect-preserving best-fit scaling and adaptive gradient backgrounds, fixes CBZ covers and filename titles, and adds Ctrl+O to open or import books
+
 * Mon Dec 28 2026 Pagewren contributors <wyn-cmd@users.noreply.github.com> - 0.9.5-1
 - 0.9.5 makes importing books faster by reading only the package file and cover for EPUBs, frees unused memory after every whole-book layout, and updates the app icon to an open book with a turning page on a brown tile
 
