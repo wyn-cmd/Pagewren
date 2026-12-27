@@ -130,6 +130,39 @@ int main() {
     Release bad;
     CHECK(parseRelease(R"({"tag_name":"v99.0.0","assets":"nope"})", "0.9.0", bad) == Parse::Bad);
   }
+  {
+    CHECK(detectEdition("/usr/bin/pagewren") == Edition::Gtk4);
+    CHECK(detectEdition("/usr/bin/pagewren-cuttlefish") == Edition::Cuttlefish);
+    CHECK(std::string(editionName(Edition::Gtk4)) == "GTK4");
+    CHECK(std::string(editionName(Edition::Cuttlefish)) == "Cuttlefish");
+
+    const char* cfApp = "Pagewren-Cuttlefish-0.7.0-x86_64.AppImage";
+    const char* cfRpm = "pagewren-cuttlefish-0.7.0-1.fc45.x86_64.rpm";
+    const char* cfDeb = "pagewren-cuttlefish_0.7.0-1_amd64.deb";
+    Release both = releaseWith({appimage, "Pagewren-0.7.0-x86_64.AppImage.sha256",
+                                rpm, "pagewren-0.7.0-1.fc45.x86_64.rpm.sha256",
+                                deb, "pagewren_0.7.0-1_amd64.deb.sha256",
+                                cfApp, "Pagewren-Cuttlefish-0.7.0-x86_64.AppImage.sha256",
+                                cfRpm, "pagewren-cuttlefish-0.7.0-1.fc45.x86_64.rpm.sha256",
+                                cfDeb, "pagewren-cuttlefish_0.7.0-1_amd64.deb.sha256"});
+    Host h;
+    h.edition = Edition::Cuttlefish;
+    h.exe = "/usr/bin/pagewren-cuttlefish";
+    h.tools = {"dnf"};
+    h.pkexec = true;
+    Plan p = plan(h, both);
+    CHECK(p.kind == Plan::PackageAuto && p.package.name == cfRpm);
+    h.tools = {"dpkg"};
+    p = plan(h, both);
+    CHECK(p.kind == Plan::PackageAuto && p.package.name == cfDeb);
+    h.appimage = "/home/a/Pagewren-Cuttlefish.AppImage";
+    p = plan(h, both);
+    CHECK(p.kind == Plan::AppImage && p.package.name == cfApp);
+    // Cuttlefish must never fall back to installing the GTK4 package when no Cuttlefish asset exists.
+    h.appimage.clear();
+    h.tools = {"dnf"};
+    CHECK(plan(h, all).kind == Plan::Page);
+  }
 
   CHECK(sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
   CHECK(sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

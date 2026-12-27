@@ -35,6 +35,11 @@ enum class Parse { Newer, UpToDate, Bad };
 Parse parseRelease(const std::string& json, const std::string& current, Release& out);
 
 enum class Tool { Apt, Dnf, Zypper, Rpm };
+enum class Edition { Gtk4, Cuttlefish };
+
+const char* editionName(Edition edition);
+// Determines the installed edition from the executable path (pagewren-cuttlefish is Cuttlefish, otherwise GTK4).
+Edition detectEdition(const std::string& exe);
 
 struct Host {
   std::string arch = "x86_64";
@@ -42,6 +47,7 @@ struct Host {
   std::string appimage;  // $APPIMAGE, when started from one
   std::vector<std::string> tools;  // package tools on PATH: dpkg, dnf, zypper, rpm
   bool pkexec = false;   // polkit's password prompt is available
+  Edition edition = Edition::Gtk4;
   bool has(const std::string& tool) const;
 };
 

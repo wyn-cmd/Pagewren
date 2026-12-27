@@ -97,6 +97,7 @@ up::Host detectHost() {
   up::Host h;
   std::error_code ec;
   h.exe = fs::read_symlink("/proc/self/exe", ec).string();
+  h.edition = up::detectEdition(h.exe);
   if (const char* ai = std::getenv("APPIMAGE")) h.appimage = ai;
   for (const char* t : {"dpkg", "dnf", "zypper", "rpm"}) {
     gchar* path = g_find_program_in_path(t);
