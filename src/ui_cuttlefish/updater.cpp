@@ -49,10 +49,13 @@ void runCheck(ui::Window* parent, er::Store* store, bool manual) {
     auto parsed = body.empty() ? er::update::Parse::Bad : er::update::parseRelease(body, er::version(), rel);
     auto finish = [parent, manual, parsed, rel] {
       if (parsed == er::update::Parse::Newer) {
+        er::update::Host host;
+        host.edition = er::update::Edition::Cuttlefish;
         static std::unique_ptr<ui::ConfirmDialog> dlg;
         dlg = std::make_unique<ui::ConfirmDialog>(
             parent, "Update available",
-            "Pagewren " + rel.version + " is available. Open the release page to download it?");
+            "Pagewren (" + std::string(er::update::editionName(host.edition)) + ") " + rel.version +
+                " is available. Open the release page to download it?");
         dlg->setConfirmText("Open release");
         dlg->setCancelText("Later");
         dlg->onAccepted = [url = rel.url] {
@@ -64,7 +67,9 @@ void runCheck(ui::Window* parent, er::Store* store, bool manual) {
       } else if (manual) {
         static std::unique_ptr<ui::ConfirmDialog> info;
         std::string msg = parsed == er::update::Parse::UpToDate
-                              ? "You are running the latest version (" + std::string(er::version()) + ")."
+                              ? "You are running the latest " +
+                                    std::string(er::update::editionName(er::update::Edition::Cuttlefish)) +
+                                    " version (" + std::string(er::version()) + ")."
                               : "Could not check for updates right now.";
         info = std::make_unique<ui::ConfirmDialog>(parent, "Updates", msg);
         info->setConfirmText("OK");

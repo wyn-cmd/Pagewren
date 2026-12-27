@@ -19,9 +19,9 @@ Both editions read EPUB, MOBI, AZW3, and CBZ books and share the same SQLite lib
 
 Prebuilt RPM, DEB, and AppImage packages on the [latest release](https://github.com/wyn-cmd/Pagewren/releases/latest) currently ship the GTK4 edition.
 
-- Fedora / openSUSE (RPM) downloads `pagewren-0.9.6-1.fc45.x86_64.rpm` and installs with `sudo dnf install ./pagewren-0.9.6-1.fc45.x86_64.rpm`
-- Debian / Ubuntu (DEB) downloads `pagewren_0.9.6-1_amd64.deb` and installs with `sudo apt install ./pagewren_0.9.6-1_amd64.deb`
-- AppImage downloads `Pagewren-0.9.6-x86_64.AppImage`, marks it executable with `chmod +x Pagewren-0.9.6-x86_64.AppImage`, and runs `./Pagewren-0.9.6-x86_64.AppImage`
+- Fedora / openSUSE (RPM) downloads `pagewren-0.9.6.2-1.fc45.x86_64.rpm` and installs with `sudo dnf install ./pagewren-0.9.6.2-1.fc45.x86_64.rpm`
+- Debian / Ubuntu (DEB) downloads `pagewren_0.9.6.2-1_amd64.deb` and installs with `sudo apt install ./pagewren_0.9.6.2-1_amd64.deb`
+- AppImage downloads `Pagewren-0.9.6.2-x86_64.AppImage`, marks it executable with `chmod +x Pagewren-0.9.6.2-x86_64.AppImage`, and runs `./Pagewren-0.9.6.2-x86_64.AppImage`
 - Cuttlefish edition builds from source below with `-DPAGEWREN_FRONTEND=Cuttlefish` on a system with `cutefish-toolkit` installed
 
 ## Build
@@ -88,4 +88,4 @@ For Debian, place `packaging/debian` at the source root as `debian/` and run
 
 Releases are tagged `vMAJOR.MINOR.PATCH`. Pushing the tag runs the RPM, DEB and
 AppImage workflows, which attach the built packages to that release (see
-[packaging/README.md](packaging/README.md)). Current release is **0.9.6**.
+[packaging/README.md](packaging/README.md)). Current release is **0.9.6.2**.

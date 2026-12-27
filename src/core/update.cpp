@@ -109,12 +109,25 @@ Parse parseRelease(const std::string& json, const std::string& current, Release&
   return Parse::Newer;
 }
 
+const char* editionName(Edition edition) {
+  return edition == Edition::Cuttlefish ? "Cuttlefish" : "GTK4";
+}
+
+Edition detectEdition(const std::string& exe) {
+  size_t slash = exe.find_last_of("/\\");
+  std::string base = slash == std::string::npos ? exe : exe.substr(slash + 1);
+  return base.find("cuttlefish") != std::string::npos ? Edition::Cuttlefish : Edition::Gtk4;
+}
+
 bool Host::has(const std::string& tool) const { return std::find(tools.begin(), tools.end(), tool) != tools.end(); }
 
 Plan plan(const Host& host, const Release& release) {
   Plan p;
   if (host.arch != "x86_64") return p;
   const std::string& v = release.version;
+  const bool cuttlefish = host.edition == Edition::Cuttlefish;
+  const std::string appPrefix = cuttlefish ? "Pagewren-Cuttlefish-" : "Pagewren-";
+  const std::string pkgPrefix = cuttlefish ? "pagewren-cuttlefish" : "pagewren";
   // The package name is "<name>-<version>-<release>.<dist>.<arch>.rpm" or "<name>_<version>-<release>_<arch>.deb"
   // and the release part and dist tag vary, so match on the fixed ends.
   auto pick = [&](const std::string& prefix, const std::string& suffix) -> const Asset* {
@@ -125,17 +138,17 @@ Plan plan(const Host& host, const Release& release) {
   const Asset* pkg = nullptr;
   Tool tool = Tool::Apt;
   if (!host.appimage.empty()) {
-    pkg = pick("Pagewren-" + v + "-", "-x86_64.AppImage");
+    pkg = pick(appPrefix + v + "-", "-x86_64.AppImage");
     if (!pkg) return p;
     p.kind = Plan::AppImage;
     p.target = host.appimage;
   } else {
     // A packaged install lives under /usr; /usr/local and build trees are left to the user.
     if (!startsWith(host.exe, "/usr/") || startsWith(host.exe, "/usr/local/")) return p;
-    if (host.has("dpkg")) { pkg = pick("pagewren_" + v + "-", "_amd64.deb"); tool = Tool::Apt; }
-    else if (host.has("dnf")) { pkg = pick("pagewren-" + v + "-", ".x86_64.rpm"); tool = Tool::Dnf; }
-    else if (host.has("zypper")) { pkg = pick("pagewren-" + v + "-", ".x86_64.rpm"); tool = Tool::Zypper; }
-    else if (host.has("rpm")) { pkg = pick("pagewren-" + v + "-", ".x86_64.rpm"); tool = Tool::Rpm; }
+    if (host.has("dpkg")) { pkg = pick(pkgPrefix + "_" + v + "-", "_amd64.deb"); tool = Tool::Apt; }
+    else if (host.has("dnf")) { pkg = pick(pkgPrefix + "-" + v + "-", ".x86_64.rpm"); tool = Tool::Dnf; }
+    else if (host.has("zypper")) { pkg = pick(pkgPrefix + "-" + v + "-", ".x86_64.rpm"); tool = Tool::Zypper; }
+    else if (host.has("rpm")) { pkg = pick(pkgPrefix + "-" + v + "-", ".x86_64.rpm"); tool = Tool::Rpm; }
     if (!pkg) return p;
     p.kind = host.pkexec ? Plan::PackageAuto : Plan::Package;
     p.tool = tool;

@@ -411,3 +411,10 @@ Limit is that a colour-only theme change still lays the whole book out again (ab
 - Added a cover fallback in `Engine::readInfo()` so image-only books and CBZ archives always generate thumbnails, background cover backfill in the Cuttlefish library, and filename-stem fallback when metadata titles match the content hash.
 - Added `Ctrl+O` in both library and reader windows to open or import books.
 - Replaced per-pixel `memcpy` loops with direct row `uint32_t` copies and skipped unnecessary sidebar rebuilds during layout updates.
+
+## 36. 0.9.6.2 edition-aware updater (2026-12-28)
+
+- Added `er::update::Edition` (`Gtk4`, `Cuttlefish`), `editionName()`, and `detectEdition()` so each installed edition identifies itself from the running executable path (`pagewren-cuttlefish` vs `pagewren`).
+- Updated `er::update::plan()` to match edition-specific release assets (`pagewren-*` / `Pagewren-*` for GTK4 and `pagewren-cuttlefish-*` / `Pagewren-Cuttlefish-*` for Cuttlefish) and return `Plan::Page` when the matching edition's asset is absent so installs never cross-update between editions.
+- Added unit tests covering edition detection, package selection, and fallback behavior in `src/core/update_test.cpp`.
+- Updated GitHub Pages to dynamically fetch the latest release assets for both GTK4 and Cuttlefish editions.

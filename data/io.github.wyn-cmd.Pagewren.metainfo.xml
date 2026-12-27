@@ -53,6 +53,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.9.6.2" date="2026-12-28">
+      <description>
+        <p>0.9.6.2 adds edition detection for GTK4 and Cuttlefish installs so the updater matches only the installed edition's packages and never mixes them up, and updates documentation and GitHub Pages for dynamic release downloads.</p>
+      </description>
+    </release>
     <release version="0.9.6" date="2026-12-28">
       <description>
         <p>0.9.6 separates the project into GTK4 and Cuttlefish editions sharing the same core and rendering engine, adds a native Cutefish UI frontend with full library and reader features, renders comics and image-only books borderless with aspect-preserving best-fit scaling and adaptive gradient backgrounds, fixes CBZ covers and filename titles, and adds Ctrl+O to open or import books.</p>
