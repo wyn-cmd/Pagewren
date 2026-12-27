@@ -1,10 +1,28 @@
 # Pagewren
 
-A lightweight, efficient e-book reader for Linux (GTK4, C++, crengine).
+A lightweight, efficient e-book reader for Linux with separate GTK4 and Cuttlefish editions sharing the same C++ core and crengine renderer.
 
 Project site: <https://wyn-cmd.github.io/Pagewren/>.
 Licensed under the GNU General Public License, version 3 or later. See [LICENSE](LICENSE).
 The design, priorities and decision log are in [SPEC.md](SPEC.md).
+
+## Editions
+
+| Edition | UI toolkit | Binary | Launcher name | How to verify |
+| --- | --- | --- | --- | --- |
+| GTK4 | GTK4 and libadwaita | `pagewren` | Pagewren | `ldd $(which pagewren) \| grep -E 'gtk\|adwaita'` |
+| Cuttlefish | CutefishToolkit | `pagewren-cuttlefish` | Pagewren (Cuttlefish) | `ldd $(which pagewren-cuttlefish) \| grep cutefish` |
+
+Both editions read EPUB, MOBI, AZW3, and CBZ books and share the same SQLite library and settings.
+
+## Quick install
+
+Prebuilt RPM, DEB, and AppImage packages on the [latest release](https://github.com/wyn-cmd/Pagewren/releases/latest) currently ship the GTK4 edition.
+
+- Fedora / openSUSE (RPM) downloads `pagewren-0.9.6-1.fc45.x86_64.rpm` and installs with `sudo dnf install ./pagewren-0.9.6-1.fc45.x86_64.rpm`
+- Debian / Ubuntu (DEB) downloads `pagewren_0.9.6-1_amd64.deb` and installs with `sudo apt install ./pagewren_0.9.6-1_amd64.deb`
+- AppImage downloads `Pagewren-0.9.6-x86_64.AppImage`, marks it executable with `chmod +x Pagewren-0.9.6-x86_64.AppImage`, and runs `./Pagewren-0.9.6-x86_64.AppImage`
+- Cuttlefish edition builds from source below with `-DPAGEWREN_FRONTEND=Cuttlefish` on a system with `cutefish-toolkit` installed
 
 ## Build
 
