@@ -135,6 +135,7 @@ class Engine {
   std::string author() const;
   std::string series() const;   // empty if the book names none
   double seriesIndex() const;   // 0 if unknown
+  bool isImageOnly() const;     // true for comics and books with no visible text
 
   // Reads metadata and a cover thumbnail (at most thumbW x thumbH pixels) from an EPUB. Returns false if the file cannot be opened as a book. For an EPUB only the package file and the cover are read, not the chapters, while other formats are parsed in full. Still call it off the UI thread.
   static bool readInfo(const std::string& path, int thumbW, int thumbH, BookInfo& out);

@@ -22,6 +22,13 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
+Pagewren supports two separate UI frontends that share the same core and rendering engine. Use `-DPAGEWREN_FRONTEND=GTK4` (the default) for the GTK4 and libadwaita edition (`src/ui/`, binary `pagewren`), `-DPAGEWREN_FRONTEND=Cuttlefish` for the Cutefish UI edition (`src/ui_cuttlefish/`, binary `pagewren-cuttlefish`, built against `CutefishToolkit`), or `-DPAGEWREN_FRONTEND=Both` to build both together.
+
+```sh
+cmake -S . -B build-cuttlefish -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAGEWREN_FRONTEND=Cuttlefish
+cmake --build build-cuttlefish
+```
+
 Pagewren reads EPUB, MOBI and AZW3. AZW3 (Kindle KF8) books are converted to EPUB on first open by
 `src/core/kf8.cpp` and cached under `~/.cache/pagewren/kf8`; DRM-protected books are not supported.
 `build/src/tools/er-kf8 book.azw3 out.epub` runs the conversion by itself.
@@ -63,4 +70,4 @@ For Debian, place `packaging/debian` at the source root as `debian/` and run
 
 Releases are tagged `vMAJOR.MINOR.PATCH`. Pushing the tag runs the RPM, DEB and
 AppImage workflows, which attach the built packages to that release (see
-[packaging/README.md](packaging/README.md)). Current release is **0.9.5**.
+[packaging/README.md](packaging/README.md)). Current release is **0.9.6**.

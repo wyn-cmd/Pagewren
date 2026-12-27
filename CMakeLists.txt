@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "build type")
 endif()
-project(pagewren VERSION 0.9.5 LANGUAGES C CXX)
+project(pagewren VERSION 0.9.6 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 
@@ -49,18 +49,34 @@ add_subdirectory(third_party/crengine EXCLUDE_FROM_ALL)
 # crengine generates crsetup.h into its build dir but only exposes it PRIVATE.
 target_include_directories(crengine PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/third_party/crengine)
 
+# UI frontend selection: GTK4 (default), Cuttlefish (CutefishToolkit), or Both.
+set(PAGEWREN_FRONTEND "GTK4" CACHE STRING "UI frontend to build (GTK4, Cuttlefish, or Both)")
+set_property(CACHE PAGEWREN_FRONTEND PROPERTY STRINGS GTK4 Cuttlefish Both)
+
 enable_testing()
 add_subdirectory(src/core)
 add_subdirectory(src/engine)
-add_subdirectory(src/ui)
+if(PAGEWREN_FRONTEND STREQUAL "GTK4" OR PAGEWREN_FRONTEND STREQUAL "Both")
+  add_subdirectory(src/ui)
+endif()
+if(PAGEWREN_FRONTEND STREQUAL "Cuttlefish" OR PAGEWREN_FRONTEND STREQUAL "Both")
+  add_subdirectory(src/ui_cuttlefish)
+endif()
 add_subdirectory(src/tools)
 
 # Installed layout (prefix-relative, so packages, /usr/local installs and
 # `cmake --install --prefix ...` staging all work).
-install(TARGETS pagewren RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(TARGET pagewren)
+  install(TARGETS pagewren RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  install(FILES data/io.github.wyn-cmd.Pagewren.desktop
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+endif()
+if(TARGET pagewren-cuttlefish)
+  install(TARGETS pagewren-cuttlefish RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  install(FILES data/io.github.wyn-cmd.Pagewren.Cuttlefish.desktop
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+endif()
 
-install(FILES data/io.github.wyn-cmd.Pagewren.desktop
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/io.github.wyn-cmd.Pagewren.metainfo.xml
         DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(FILES data/icons/hicolor/scalable/apps/io.github.wyn-cmd.Pagewren.svg

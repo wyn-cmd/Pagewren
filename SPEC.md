@@ -401,3 +401,13 @@ Limit: the message and closing a window have not been tried in the real window.
 - New test `info` (`er-info-test`).
 
 Limit is that a colour-only theme change still lays the whole book out again (about 150 ms for 610 pages, 1.1 s for 4,792).
+
+## 35. 0.9.6 Cuttlefish edition, borderless comics, adaptive gradients (2026-12-28)
+
+- Added the `PAGEWREN_FRONTEND` CMake option accepting `GTK4`, `Cuttlefish`, or `Both` so the GTK4/libadwaita frontend (`src/ui/`, binary `pagewren`) and the native CutefishToolkit frontend (`src/ui_cuttlefish/`, binary `pagewren-cuttlefish`) build separately while sharing `er_core` and `er_engine`.
+- Added `src/ui_cuttlefish/` with library grid, Continue Reading, search/filter/sort, drag-and-drop and portal file import, edit details, reader window with collapsible Contents/Bookmarks/Notes sidebar, Markdown highlight export, find bar, jump-to-page, highlight notes, dictionary lookup, footnotes, per-book theme and text size, fullscreen, preferences, reading statistics charts, and update checks.
+- Added `Engine::isImageOnly()` so comics and image-only books render with zero engine margins while regular text books keep their default margins and subtle page border.
+- Added uniform aspect-preserving best-fit scaling for full-size comic pages and adaptive background matching that trims solid engine padding (top, bottom, sides, and center spread gutter) and paints smooth linear gradients when opposite comic edges differ in colour.
+- Added a cover fallback in `Engine::readInfo()` so image-only books and CBZ archives always generate thumbnails, background cover backfill in the Cuttlefish library, and filename-stem fallback when metadata titles match the content hash.
+- Added `Ctrl+O` in both library and reader windows to open or import books.
+- Replaced per-pixel `memcpy` loops with direct row `uint32_t` copies and skipped unnecessary sidebar rebuilds during layout updates.
