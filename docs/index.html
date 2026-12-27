@@ -58,7 +58,7 @@
             native Cuttlefish (Cutefish UI) edition sharing the same core &amp; engine.
           </p>
           <div class="hero-actions">
-            <a href="#install" class="btn btn-primary">Download v0.9.6</a>
+            <a href="#install" class="btn btn-primary" id="hero-download-btn">Download v0.9.6</a>
             <a href="https://github.com/wyn-cmd/Pagewren/releases/latest" class="btn btn-secondary" target="_blank" rel="noopener">Release notes</a>
           </div>
           <ul class="spec-pills" aria-label="Supported formats and license">
@@ -371,7 +371,7 @@
               &amp; install it with <code>dnf</code> (or <code>zypper</code> on openSUSE):
             </p>
             <div class="code-block">
-              <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/pagewren-0.9.6-1.fc45.x86_64.rpm
+              <pre><code id="cmd-gtk-rpm">curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/pagewren-0.9.6-1.fc45.x86_64.rpm
 sudo dnf install ./pagewren-0.9.6-1.fc45.x86_64.rpm</code></pre>
               <button type="button" class="copy-btn" data-copy="curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/pagewren-0.9.6-1.fc45.x86_64.rpm&#10;sudo dnf install ./pagewren-0.9.6-1.fc45.x86_64.rpm">Copy</button>
             </div>
@@ -386,7 +386,7 @@ sudo dnf install ./pagewren-0.9.6-1.fc45.x86_64.rpm</code></pre>
               &amp; install with <code>apt</code>:
             </p>
             <div class="code-block">
-              <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/pagewren_0.9.6-1_amd64.deb
+              <pre><code id="cmd-gtk-deb">curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/pagewren_0.9.6-1_amd64.deb
 sudo apt install ./pagewren_0.9.6-1_amd64.deb</code></pre>
               <button type="button" class="copy-btn" data-copy="curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/pagewren_0.9.6-1_amd64.deb&#10;sudo apt install ./pagewren_0.9.6-1_amd64.deb">Copy</button>
             </div>
@@ -403,7 +403,7 @@ sudo apt install ./pagewren_0.9.6-1_amd64.deb</code></pre>
               mark it executable, &amp; run:
             </p>
             <div class="code-block">
-              <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/Pagewren-0.9.6-x86_64.AppImage
+              <pre><code id="cmd-gtk-appimage">curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/Pagewren-0.9.6-x86_64.AppImage
 chmod +x Pagewren-0.9.6-x86_64.AppImage
 ./Pagewren-0.9.6-x86_64.AppImage</code></pre>
               <button type="button" class="copy-btn" data-copy="curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/Pagewren-0.9.6-x86_64.AppImage&#10;chmod +x Pagewren-0.9.6-x86_64.AppImage&#10;./Pagewren-0.9.6-x86_64.AppImage">Copy</button>
@@ -432,10 +432,14 @@ cmake --install build --prefix /usr/local</code></pre>
 
         <div class="install-box" id="edition-cuttlefish" hidden>
           <div class="install-panel active">
-            <p class="install-desc">
+            <p class="install-desc" id="cuttlefish-pkg-status">
               The Cuttlefish edition uses the native <code>CutefishToolkit</code> UI library with zero GTK4 or libadwaita dependency.
-              Prebuilt RPM, DEB, and AppImage packages currently ship the GTK4 edition, so build Cuttlefish from source on a system with <code>cutefish-toolkit</code> installed:
+              Prebuilt RPM, DEB, and AppImage packages will appear here automatically when attached to the latest release. Until then, build Cuttlefish from source on a system with <code>cutefish-toolkit</code> installed:
             </p>
+            <div class="code-block" id="cuttlefish-downloads" hidden style="margin-bottom:14px">
+              <pre><code id="cmd-cf-pkg"></code></pre>
+              <button type="button" class="copy-btn" data-copy="">Copy</button>
+            </div>
             <div class="code-block">
               <pre><code>git clone --recursive https://github.com/wyn-cmd/Pagewren.git
 cd Pagewren
@@ -459,7 +463,7 @@ cmake --install build-cuttlefish --prefix /usr/local</code></pre>
     <div class="container footer-inner">
       <div class="footer-brand">
         <img src="icon.svg" alt="" width="22" height="22">
-        <span>Pagewren v0.9.6 · Licensed under <a href="https://github.com/wyn-cmd/Pagewren/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0-or-later</a></span>
+        <span><span id="footer-version">Pagewren v0.9.6</span> · Licensed under <a href="https://github.com/wyn-cmd/Pagewren/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0-or-later</a></span>
       </div>
       <div class="footer-links">
         <a href="https://github.com/wyn-cmd/Pagewren" target="_blank" rel="noopener">Repository</a>

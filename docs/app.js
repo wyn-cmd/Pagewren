@@ -282,6 +282,59 @@
     });
   });
 
+  // Dynamically populate latest release version and edition download links
+  function setCodeBlock(elId, cmd) {
+    const code = document.getElementById(elId);
+    if (!code) return;
+    code.textContent = cmd;
+    const btn = code.closest(".code-block")?.querySelector(".copy-btn");
+    if (btn) btn.dataset.copy = cmd;
+  }
+
+  fetch("https://api.github.com/repos/wyn-cmd/Pagewren/releases/latest", {
+    headers: { Accept: "application/vnd.github+json" },
+  })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((rel) => {
+      if (!rel || !rel.tag_name) return;
+      const tag = rel.tag_name;
+      const ver = tag.replace(/^v/, "");
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const find = (prefix, suffix) =>
+        assets.find((a) => a.name.startsWith(prefix) && a.name.endsWith(suffix));
+
+      document.querySelectorAll(".version-badge").forEach((el) => {
+        el.textContent = tag;
+      });
+      const dlBtn = document.getElementById("hero-download-btn");
+      if (dlBtn) dlBtn.textContent = "Download " + tag;
+      const footVer = document.getElementById("footer-version");
+      if (footVer) footVer.textContent = "Pagewren " + tag;
+
+      const gtkRpm = find("pagewren-" + ver + "-", ".x86_64.rpm");
+      const gtkDeb = find("pagewren_" + ver + "-", "_amd64.deb");
+      const gtkApp = find("Pagewren-" + ver + "-", "-x86_64.AppImage");
+      if (gtkRpm) setCodeBlock("cmd-gtk-rpm", `curl -fLO ${gtkRpm.browser_download_url}\nsudo dnf install ./${gtkRpm.name}`);
+      if (gtkDeb) setCodeBlock("cmd-gtk-deb", `curl -fLO ${gtkDeb.browser_download_url}\nsudo apt install ./${gtkDeb.name}`);
+      if (gtkApp) setCodeBlock("cmd-gtk-appimage", `curl -fLO ${gtkApp.browser_download_url}\nchmod +x ${gtkApp.name}\n./${gtkApp.name}`);
+
+      const cfRpm = find("pagewren-cuttlefish-" + ver + "-", ".x86_64.rpm");
+      const cfDeb = find("pagewren-cuttlefish_" + ver + "-", "_amd64.deb");
+      const cfApp = find("Pagewren-Cuttlefish-" + ver + "-", "-x86_64.AppImage");
+      const cfStatus = document.getElementById("cuttlefish-pkg-status");
+      const cfDownloads = document.getElementById("cuttlefish-downloads");
+      if (cfRpm || cfDeb || cfApp) {
+        if (cfStatus) cfStatus.textContent = "Prebuilt packages for " + tag + " are available below.";
+        if (cfDownloads) cfDownloads.hidden = false;
+        const lines = [];
+        if (cfRpm) lines.push(`curl -fLO ${cfRpm.browser_download_url}\nsudo dnf install ./${cfRpm.name}`);
+        if (cfDeb) lines.push(`curl -fLO ${cfDeb.browser_download_url}\nsudo apt install ./${cfDeb.name}`);
+        if (cfApp) lines.push(`curl -fLO ${cfApp.browser_download_url}\nchmod +x ${cfApp.name}\n./${cfApp.name}`);
+        setCodeBlock("cmd-cf-pkg", lines.join("\n\n"));
+      }
+    })
+    .catch(() => {});
+
   // Copy buttons
   document.querySelectorAll(".copy-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
