@@ -1,0 +1,81 @@
+name: RPM package (Cuttlefish)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to attach the package to (e.g. v0.9.6.2)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  rpm-cuttlefish:
+    name: Build Cuttlefish RPM (Fedora 45)
+    runs-on: ubuntu-latest
+    container: fedora:45
+    steps:
+      - name: Install git in the container
+        run: dnf install -y git tar gzip dnf-plugins-core
+
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Check tag matches the project version
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        run: |
+          tag="${{ inputs.tag != '' && inputs.tag || github.ref_name }}"
+          tag="${tag#v}"
+          version=$(sed -n 's/^project(pagewren VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+          echo "tag=$tag version=$version"
+          test "$tag" = "$version"
+
+      - name: Enable Cutefish Copr repository
+        run: dnf copr enable -y spring-meowmeow/cutefish
+
+      - name: Install build dependencies
+        run: >
+          dnf install -y rpm-build cmake ninja-build gcc-c++ desktop-file-utils appstream
+          cutefish-toolkit 'pkgconfig(sqlite3)' 'pkgconfig(fontconfig)' 'pkgconfig(freetype2)'
+          'pkgconfig(fribidi)' 'pkgconfig(harfbuzz)' 'pkgconfig(zlib)' 'pkgconfig(libpng)'
+          'pkgconfig(libjpeg)' 'pkgconfig(libwebp)' 'pkgconfig(libunibreak)'
+          'pkgconfig(libutf8proc)' 'pkgconfig(libxxhash)'
+
+      - name: Build Cuttlefish RPM
+        run: |
+          packaging/make-tarball.sh
+          mkdir -p "$HOME/rpmbuild/SOURCES"
+          cp pagewren-*.tar.gz "$HOME/rpmbuild/SOURCES/"
+          rpmbuild -bb packaging/fedora/pagewren-cuttlefish.spec --define "_topdir $HOME/rpmbuild"
+          mkdir -p dist
+          cp "$HOME"/rpmbuild/RPMS/*/pagewren-cuttlefish-[0-9]*.rpm dist/
+
+      - name: Write checksums
+        run: |
+          cd dist
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pagewren-cuttlefish-rpm
+          path: dist/*
+
+      - name: Attach package to the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          files: dist/*
+          fail_on_unmatched_files: true
