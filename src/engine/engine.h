@@ -136,9 +136,7 @@ class Engine {
   std::string series() const;   // empty if the book names none
   double seriesIndex() const;   // 0 if unknown
 
-  // Reads metadata and a cover thumbnail (at most thumbW x thumbH pixels) from an EPUB. Returns false
-  // if the file cannot be opened as a book. Parses the whole book but skips layout, so it is much
-  // cheaper than open() + pageCount(); still call it off the UI thread.
+  // Reads metadata and a cover thumbnail (at most thumbW x thumbH pixels) from an EPUB. Returns false if the file cannot be opened as a book. For an EPUB only the package file and the cover are read, not the chapters, while other formats are parsed in full. Still call it off the UI thread.
   static bool readInfo(const std::string& path, int thumbW, int thumbH, BookInfo& out);
 
  private:

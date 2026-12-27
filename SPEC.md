@@ -390,3 +390,14 @@ Limit: text sharpness, selection and highlight handles at a fractional scale hav
 - At most 12 books can be open. crengine has 16 document slots and parsing borrows several; in testing, 13 books held open crashed while others were imported and loaded. Further books are still added to the library, and one message says why they did not open.
 
 Limit: the message and closing a window have not been tried in the real window.
+
+## 34. 0.9.5 lighter import, less memory after layout, new icon (2026-12-28)
+
+- Adding a book reads only its package file and cover, not its chapters (`loadMetadata` in `src/engine/engine.cpp`). A metadata-only load does not notice an empty spine, so `hasSpine` checks for one. Anything else unexpected falls back to opening the book in full. This also shortens the time an import holds the crengine lock, which a page turn in an open book has to wait for.
+- Checked on 87 distinct books and 12 malformed files, giving the same accept or reject, title, author, series and cover pixels as before. Reading all 99 took 3.1 s instead of 5.6 s, and the slowest (a 4,792-page omnibus) went from 565 to 48 ms.
+- Freed heap goes back to the system after every whole-book layout, not only when a book closes. In the engine alone, memory after a theme and a text-size change fell from 28.8 to 19.6 MB (610 pages) and from 49.4 to 42.3 MB (4,792 pages). Opening a small book saves about 1 MB or less.
+- The app icon is an open book with a turning page, on a brown tile.
+- Measured and left alone because a page renders in about 1.5 to 3 ms (11 ms for a comic) and a typical book opens in 100 to 275 ms, so an on-disk layout cache would only help very large books.
+- New test `info` (`er-info-test`).
+
+Limit is that a colour-only theme change still lays the whole book out again (about 150 ms for 610 pages, 1.1 s for 4,792).

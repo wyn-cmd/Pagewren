@@ -21,6 +21,7 @@
 #include "cbz.h"
 #include "kf8.h"
 #include "lvdocview.h"  // crengine: private to this layer
+#include "epubfmt.h"
 #include "hyphman.h"
 #include "lvfntman.h"
 
@@ -206,6 +207,14 @@ std::vector<std::unique_ptr<Retired>>& retired() {
   return *list;
 }
 
+// Gives freed heap back to the system. glibc would otherwise keep the megabytes that parsing and layout, or a closed
+// book, leave behind.
+void trimHeap() {
+#ifdef __GLIBC__
+  malloc_trim(0);
+#endif
+}
+
 // Frees the retired documents if the crengine lock can be had without waiting.
 void reapRetired() {
   bool freed = false;
@@ -225,11 +234,7 @@ void reapRetired() {
     dead.clear();
     freed = true;
   }
-#ifdef __GLIBC__
-  if (freed) malloc_trim(0);  // a closed book leaves megabytes that glibc would otherwise keep
-#else
-  (void)freed;
-#endif
+  if (freed) trimHeap();
 }
 
 // Holds the crengine lock for one call, then frees what was retired meanwhile.
@@ -259,6 +264,7 @@ struct Engine::Impl {
     view->Render();
     stale = false;
     if (!wide.empty()) settleWide();
+    trimHeap();  // whole-book work, so the few milliseconds this takes do not show
   }
 
   void relayout() {
@@ -865,11 +871,52 @@ std::vector<TocEntry> Engine::toc() {
   return out;
 }
 
+namespace {
+
+// Whether the EPUB behind `arc` lists at least one chapter that its manifest knows. A metadata-only load skips this
+// check, and a book without one does not open.
+bool hasSpine(LVContainerRef arc) {
+  if (arc.isNull()) return false;
+  LVStreamRef opf = arc->OpenStream(EpubGetRootFilePath(arc).c_str(), LVOM_READ);
+  if (opf.isNull()) return false;
+  std::unique_ptr<ldomDocument> doc(LVParseXMLStream(opf));
+  if (!doc) return false;
+  ldomNode* manifest = doc->nodeFromXPath(lString32("package/manifest"));
+  ldomNode* spine = doc->nodeFromXPath(lString32("package/spine"));
+  if (!manifest || !spine) return false;
+  std::set<std::string> items;
+  for (int i = 0, n = manifest->getChildCount(); i < n; ++i) {
+    ldomNode* item = manifest->getChildNode(i);
+    if (!item->isElement() || item->getAttributeValue("href").empty()) continue;
+    std::string id = toUtf8(item->getAttributeValue("id"));
+    if (!id.empty()) items.insert(id);
+  }
+  for (int i = 0, n = spine->getChildCount(); i < n; ++i) {
+    ldomNode* ref = spine->getChildNode(i);
+    if (ref->isElement() && items.count(toUtf8(ref->getAttributeValue("idref")))) return true;
+  }
+  return false;
+}
+
+// Loads only the title, author, series and cover reference of an EPUB, not its chapters. Returns null if the file is another format or something looks wrong, so the caller opens it in full.
+std::unique_ptr<LVDocView> loadMetadata(const std::string& path) {
+  if (!globals().ok || registerFamily("serif") == 0) return nullptr;
+  std::string resolved = cbzResolve(path);
+  if (resolved == path) resolved = kf8Resolve(path);
+  auto view = std::make_unique<LVDocView>(32, true);
+  if (!view->LoadDocument(resolved.c_str(), true)) return nullptr;
+  if (view->getDocFormat() != doc_format_epub || !hasSpine(view->getDocument()->getContainer())) return nullptr;
+  return view;
+}
+
+}  // namespace
+
 bool Engine::readInfo(const std::string& path, int thumbW, int thumbH, BookInfo& out) {
   out = BookInfo();
   Engine e;
-  if (!e.open(path, 600, 800)) return false;
   ER_LOCK;
+  e.impl_->view = loadMetadata(path);
+  if (!e.impl_->view && !e.open(path, 600, 800)) return false;
   out.title = e.title();
   out.author = e.author();
   out.series = e.series();
