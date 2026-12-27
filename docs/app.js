@@ -251,6 +251,22 @@
 
   renderSpread();
 
+  // Edition switcher (GTK4 / Cuttlefish)
+  const editionGtk4 = document.getElementById("edition-gtk4");
+  const editionCuttlefish = document.getElementById("edition-cuttlefish");
+  document.querySelectorAll(".edition-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.edition;
+      document.querySelectorAll(".edition-btn").forEach((b) => {
+        const active = b.dataset.edition === target;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-pressed", String(active));
+      });
+      if (editionGtk4) editionGtk4.hidden = target !== "gtk4";
+      if (editionCuttlefish) editionCuttlefish.hidden = target !== "cuttlefish";
+    });
+  });
+
   // Install tabs
   document.querySelectorAll(".install-tab").forEach((tab) => {
     tab.addEventListener("click", () => {

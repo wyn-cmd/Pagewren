@@ -1010,6 +1010,56 @@ kbd {
   color: var(--text);
 }
 
+/* Edition switcher */
+
+.edition-switcher {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.edition-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 14px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.edition-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.edition-btn.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.edition-name {
+  font-size: 0.98rem;
+  font-weight: 650;
+}
+
+.edition-meta {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+@media (max-width: 640px) {
+  .edition-switcher {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Install */
 
 .install-box {

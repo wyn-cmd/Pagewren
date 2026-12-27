@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Pagewren - Lightweight e-book reader for Linux</title>
-  <meta name="description" content="Pagewren is a lightweight e-book reader for Linux built with GTK4, libadwaita, C++17, &amp; crengine. Reads EPUB, MOBI, &amp; AZW3 books with two-page spreads, highlights, offline StarDict dictionary lookup, &amp; near-zero idle CPU.">
+  <meta name="description" content="Pagewren is a lightweight e-book reader for Linux with separate GTK4 and Cuttlefish editions sharing the same C++ core and crengine renderer. Reads EPUB, MOBI, AZW3, and CBZ books.">
   <meta property="og:title" content="Pagewren - Lightweight e-book reader for Linux">
-  <meta property="og:description" content="Native GTK4 e-book reader for EPUB, MOBI, &amp; AZW3. Two-page spreads, highlights &amp; Markdown export, offline WordNet/StarDict lookup, &amp; low resource usage.">
+  <meta property="og:description" content="Lightweight e-book reader for Linux with GTK4 and Cuttlefish editions for EPUB, MOBI, AZW3, and CBZ books.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://wyn-cmd.github.io/Pagewren/">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
@@ -18,7 +18,7 @@
       <a href="#" class="brand" aria-label="Pagewren home">
         <img src="icon.svg" alt="" width="30" height="30" class="brand-icon">
         <span class="brand-name">Pagewren</span>
-        <span class="version-badge">v0.9.0</span>
+        <span class="version-badge">v0.9.6</span>
       </a>
       <nav class="nav" aria-label="Primary">
         <a href="#features">Features</a>
@@ -50,21 +50,22 @@
     <section class="hero">
       <div class="container">
         <div class="hero-copy">
-          <div class="hero-eyebrow">Linux Desktop · GTK4 &amp; libadwaita · C++17</div>
+          <div class="hero-eyebrow">Linux Desktop · GTK4 &amp; Cuttlefish Editions · C++</div>
           <h1>A lightweight e-book reader for Linux.</h1>
           <p class="hero-lead">
-            Pagewren renders reflowable EPUB, MOBI, &amp; AZW3 books natively with crengine, with no embedded browser,
-            no cloud accounts, &amp; near-zero idle CPU. It includes two-page spreads, highlights, offline
-            dictionaries, &amp; local reading statistics.
+            Pagewren renders EPUB, MOBI, AZW3, &amp; CBZ books natively with crengine, with no embedded browser,
+            no cloud accounts, &amp; near-zero idle CPU. Choose between the GTK4 (libadwaita) edition or the
+            native Cuttlefish (Cutefish UI) edition sharing the same core &amp; engine.
           </p>
           <div class="hero-actions">
-            <a href="#install" class="btn btn-primary">Download v0.9.0</a>
+            <a href="#install" class="btn btn-primary">Download v0.9.6</a>
             <a href="https://github.com/wyn-cmd/Pagewren/releases/latest" class="btn btn-secondary" target="_blank" rel="noopener">Release notes</a>
           </div>
           <ul class="spec-pills" aria-label="Supported formats and license">
             <li>EPUB 2 &amp; 3</li>
             <li>MOBI &amp; AZW3 (KF8)</li>
-            <li>RPM · DEB · AppImage</li>
+            <li>CBZ Comics</li>
+            <li>GTK4 &amp; Cuttlefish</li>
             <li>GPL-3.0-or-later</li>
           </ul>
         </div>
@@ -294,8 +295,8 @@
         <div class="arch-strip">
           <div class="arch-layer">
             <span class="arch-tag">UI Layer</span>
-            <h4>GTK4 &amp; libadwaita</h4>
-            <p>Library grid, auto-hiding reader header, docked sidebar, preferences, statistics, &amp; GPU page transitions.</p>
+            <h4>GTK4 or Cuttlefish</h4>
+            <p>Two separate frontends sharing the same engine and store. GTK4 (<code>pagewren</code>) uses libadwaita, while Cuttlefish (<code>pagewren-cuttlefish</code>) uses CutefishToolkit.</p>
           </div>
           <div class="arch-arrow" aria-hidden="true">→</div>
           <div class="arch-layer">
@@ -340,11 +341,22 @@
         <div class="section-header">
           <h2>Install Pagewren</h2>
           <p>
-            Prebuilt RPM, DEB, &amp; AppImage packages are published with SHA-256 checksums on every tagged release.
+            Choose your edition below. Both share the same SQLite library, settings, and rendering engine.
           </p>
         </div>
 
-        <div class="install-box">
+        <div class="edition-switcher" role="group" aria-label="Choose edition">
+          <button type="button" class="edition-btn active" data-edition="gtk4" aria-pressed="true">
+            <span class="edition-name">GTK4 Edition</span>
+            <span class="edition-meta">libadwaita · binary <code>pagewren</code></span>
+          </button>
+          <button type="button" class="edition-btn" data-edition="cuttlefish" aria-pressed="false">
+            <span class="edition-name">Cuttlefish Edition</span>
+            <span class="edition-meta">CutefishToolkit · binary <code>pagewren-cuttlefish</code></span>
+          </button>
+        </div>
+
+        <div class="install-box" id="edition-gtk4">
           <div class="install-tabs" role="tablist" aria-label="Installation methods">
             <button type="button" class="install-tab active" role="tab" aria-selected="true" data-install="rpm">Fedora / openSUSE (RPM)</button>
             <button type="button" class="install-tab" role="tab" aria-selected="false" data-install="deb">Debian / Ubuntu (DEB)</button>
@@ -359,9 +371,9 @@
               &amp; install it with <code>dnf</code> (or <code>zypper</code> on openSUSE):
             </p>
             <div class="code-block">
-              <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.0/pagewren-0.9.0-1.fc45.x86_64.rpm
-sudo dnf install ./pagewren-0.9.0-1.fc45.x86_64.rpm</code></pre>
-              <button type="button" class="copy-btn" data-copy="curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.0/pagewren-0.9.0-1.fc45.x86_64.rpm&#10;sudo dnf install ./pagewren-0.9.0-1.fc45.x86_64.rpm">Copy</button>
+              <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/pagewren-0.9.6-1.fc45.x86_64.rpm
+sudo dnf install ./pagewren-0.9.6-1.fc45.x86_64.rpm</code></pre>
+              <button type="button" class="copy-btn" data-copy="curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/pagewren-0.9.6-1.fc45.x86_64.rpm&#10;sudo dnf install ./pagewren-0.9.6-1.fc45.x86_64.rpm">Copy</button>
             </div>
             <p class="install-footnote">Built on Fedora 45 with standard <code>pkgconfig</code> dependencies. Building locally with <code>rpmbuild -ba packaging/fedora/pagewren.spec</code> also produces the optional <code>pagewren-wordnet</code> dictionary subpackage.</p>
           </div>
@@ -374,9 +386,9 @@ sudo dnf install ./pagewren-0.9.0-1.fc45.x86_64.rpm</code></pre>
               &amp; install with <code>apt</code>:
             </p>
             <div class="code-block">
-              <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.0/pagewren_0.9.0-1_amd64.deb
-sudo apt install ./pagewren_0.9.0-1_amd64.deb</code></pre>
-              <button type="button" class="copy-btn" data-copy="curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.0/pagewren_0.9.0-1_amd64.deb&#10;sudo apt install ./pagewren_0.9.0-1_amd64.deb">Copy</button>
+              <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/pagewren_0.9.6-1_amd64.deb
+sudo apt install ./pagewren_0.9.6-1_amd64.deb</code></pre>
+              <button type="button" class="copy-btn" data-copy="curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/pagewren_0.9.6-1_amd64.deb&#10;sudo apt install ./pagewren_0.9.6-1_amd64.deb">Copy</button>
             </div>
             <p class="install-footnote">
               Optional offline dictionaries go in <code>~/.local/share/pagewren/dictionaries</code>
@@ -391,10 +403,10 @@ sudo apt install ./pagewren_0.9.0-1_amd64.deb</code></pre>
               mark it executable, &amp; run:
             </p>
             <div class="code-block">
-              <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.0/Pagewren-0.9.0-x86_64.AppImage
-chmod +x Pagewren-0.9.0-x86_64.AppImage
-./Pagewren-0.9.0-x86_64.AppImage</code></pre>
-              <button type="button" class="copy-btn" data-copy="curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.0/Pagewren-0.9.0-x86_64.AppImage&#10;chmod +x Pagewren-0.9.0-x86_64.AppImage&#10;./Pagewren-0.9.0-x86_64.AppImage">Copy</button>
+              <pre><code>curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/Pagewren-0.9.6-x86_64.AppImage
+chmod +x Pagewren-0.9.6-x86_64.AppImage
+./Pagewren-0.9.6-x86_64.AppImage</code></pre>
+              <button type="button" class="copy-btn" data-copy="curl -fLO https://github.com/wyn-cmd/Pagewren/releases/download/v0.9.6/Pagewren-0.9.6-x86_64.AppImage&#10;chmod +x Pagewren-0.9.6-x86_64.AppImage&#10;./Pagewren-0.9.6-x86_64.AppImage">Copy</button>
             </div>
             <p class="install-footnote">Built-in update checks verify the release <code>.sha256</code> file &amp; can swap the AppImage in place.</p>
           </div>
@@ -407,13 +419,35 @@ chmod +x Pagewren-0.9.0-x86_64.AppImage
             <div class="code-block">
               <pre><code>git clone --recursive https://github.com/wyn-cmd/Pagewren.git
 cd Pagewren
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAGEWREN_FRONTEND=GTK4
 cmake --build build
 cmake --install build --prefix /usr/local</code></pre>
-              <button type="button" class="copy-btn" data-copy="git clone --recursive https://github.com/wyn-cmd/Pagewren.git&#10;cd Pagewren&#10;cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release&#10;cmake --build build&#10;cmake --install build --prefix /usr/local">Copy</button>
+              <button type="button" class="copy-btn" data-copy="git clone --recursive https://github.com/wyn-cmd/Pagewren.git&#10;cd Pagewren&#10;cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAGEWREN_FRONTEND=GTK4&#10;cmake --build build&#10;cmake --install build --prefix /usr/local">Copy</button>
             </div>
             <p class="install-footnote">
-              Run <code>pagewren book.epub</code> to read a file in place, or <code>pagewren --add book.epub</code> to import it into your library.
+              Verify with <code>ldd build/src/ui/pagewren | grep -E 'gtk|adwaita'</code>. Use <code>-DPAGEWREN_FRONTEND=Both</code> to build both editions together.
+            </p>
+          </div>
+        </div>
+
+        <div class="install-box" id="edition-cuttlefish" hidden>
+          <div class="install-panel active">
+            <p class="install-desc">
+              The Cuttlefish edition uses the native <code>CutefishToolkit</code> UI library with zero GTK4 or libadwaita dependency.
+              Prebuilt RPM, DEB, and AppImage packages currently ship the GTK4 edition, so build Cuttlefish from source on a system with <code>cutefish-toolkit</code> installed:
+            </p>
+            <div class="code-block">
+              <pre><code>git clone --recursive https://github.com/wyn-cmd/Pagewren.git
+cd Pagewren
+cmake -S . -B build-cuttlefish -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAGEWREN_FRONTEND=Cuttlefish
+cmake --build build-cuttlefish
+cmake --install build-cuttlefish --prefix /usr/local</code></pre>
+              <button type="button" class="copy-btn" data-copy="git clone --recursive https://github.com/wyn-cmd/Pagewren.git&#10;cd Pagewren&#10;cmake -S . -B build-cuttlefish -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAGEWREN_FRONTEND=Cuttlefish&#10;cmake --build build-cuttlefish&#10;cmake --install build-cuttlefish --prefix /usr/local">Copy</button>
+            </div>
+            <p class="install-footnote">
+              Verify with <code>ldd build-cuttlefish/src/ui_cuttlefish/pagewren-cuttlefish | grep cutefish</code>.
+              Runs as <code>pagewren-cuttlefish</code> and appears in your app launcher as <strong>Pagewren (Cuttlefish)</strong>.
+              Use <code>-DPAGEWREN_FRONTEND=Both</code> to compile both editions from one checkout.
             </p>
           </div>
         </div>
@@ -425,7 +459,7 @@ cmake --install build --prefix /usr/local</code></pre>
     <div class="container footer-inner">
       <div class="footer-brand">
         <img src="icon.svg" alt="" width="22" height="22">
-        <span>Pagewren v0.9.0 · Licensed under <a href="https://github.com/wyn-cmd/Pagewren/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0-or-later</a></span>
+        <span>Pagewren v0.9.6 · Licensed under <a href="https://github.com/wyn-cmd/Pagewren/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0-or-later</a></span>
       </div>
       <div class="footer-links">
         <a href="https://github.com/wyn-cmd/Pagewren" target="_blank" rel="noopener">Repository</a>
