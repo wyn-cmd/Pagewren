@@ -73,7 +73,11 @@ std::unique_ptr<Store> Store::open(const std::string& path) {
   std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
   auto impl = std::make_unique<Impl>();
   if (sqlite3_open(path.c_str(), &impl->db) != SQLITE_OK) {
-    std::fprintf(stderr, "store: cannot open %s\n", path.c_str());
+    std::fprintf(stderr, "store: cannot open %s: %s\n", path.c_str(), impl->db ? sqlite3_errmsg(impl->db) : "unknown error");
+    if (impl->db) {
+      sqlite3_close(impl->db);
+      impl->db = nullptr;
+    }
     return nullptr;
   }
   sqlite3_busy_timeout(impl->db, 2000);
